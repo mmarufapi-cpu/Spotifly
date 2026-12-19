@@ -1,0 +1,6 @@
+{
+  "name": "Spotifly",
+  "description": "Minimal music player with Home, Search, Library (Playlists, Artists, Albums, Songs), Settings, and full Now Playing sheet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

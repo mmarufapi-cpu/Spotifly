@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Retro players</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left;-webkit-tap-highlight-color:transparent;transition:transform 0.16s ease,opacity 0.2s ease}
+button:active{transform:scale(0.94)}
+@keyframes enter{from{opacity:0;transform:scale(1.02)}}
+.stage{animation:enter 0.45s cubic-bezier(0.22,1,0.36,1) backwards}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+</helmet>
+<div class="stage" style="width: 390px; height: 844px; position: relative; overflow: hidden; line-height: 1.3">
+<sc-if value="{{ isRadio }}" hint-placeholder-val="{{ true }}"><div style="position: absolute; inset: 0; background: #F2F2F2; color: #1A1A1A; font-family: 'Schibsted Grotesk', Helvetica, Arial, sans-serif; overflow: hidden">
+<div style="position: absolute; left: 33px; top: 152px; width: 324px; height: 221px; border-radius: 22px; background: linear-gradient(180deg, #F1F1F1, #E6E6E6); border: 1px solid #D9D9D9; box-shadow: 0 14px 22px rgba(0,0,0,0.10), inset 0 1px 0 #FFFFFF">
+<div style="position: absolute; left: 13px; top: 14px; width: 298px; height: 126px; background-image: radial-gradient(circle at 50% 50%, #9C9C9C 0, #9C9C9C 1.7px, #F0F0F0 2px, transparent 3.6px); background-size: 8.8px 8.8px"></div>
+<div style="position: absolute; left: 12px; right: 12px; top: 153px; height: 55px; border-radius: 13px; background: linear-gradient(180deg, #DADADA, #ECECEC 30%, #EDEDED); border: 1px solid #CFCFCF; box-shadow: inset 0 3px 5px rgba(0,0,0,0.10); overflow: hidden">
+<sc-for list="{{ ticks }}" as="k" hint-placeholder-count="21"><span style="position: absolute; left: {{ k.x }}; bottom: 7px; width: 1px; height: {{ k.h }}; background: #8E8E8E"></span></sc-for>
+<sc-for list="{{ labels }}" as="k" hint-placeholder-count="6"><span style="position: absolute; left: {{ k.x }}; top: 7px; width: 30px; margin-left: -15px; text-align: center; font-size: 12px; color: #7A7A7A">{{ k.t }}</span></sc-for>
+<div style="position: absolute; left: {{ needle }}; top: 0; bottom: 0; width: 1.5px; margin-left: -1px; background: #D0312D; opacity: {{ needleOp }}; transition: left 0.25s cubic-bezier(0.22,1,0.36,1)"></div>
+<div style="position: absolute; left: {{ needle }}; top: 26px; width: 6px; height: 6px; margin-left: -3.5px; border-radius: 3px; background: #D0312D; opacity: {{ needleOp }}; transition: left 0.25s cubic-bezier(0.22,1,0.36,1)"></div>
+<input type="range" min="88" max="108" step="0.1" value="{{ freqN }}" onChange="{{ tune }}" aria-label="Tune frequency" style="position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize"></div></div>
+<div style="position: absolute; left: 0; right: 0; top: 388px; text-align: center; line-height: 1"><span style="font-size: 42px; font-weight: 700; letter-spacing: -0.02em">{{ freq }}</span> <span style="font-size: 20px; color: #7C7C7C; margin-left: 4px">MHz</span></div>
+<div style="position: absolute; left: 0; right: 0; top: 444px; text-align: center; font-size: 20px; color: #858585">{{ station }}</div>
+<div style="position: absolute; left: 111px; top: 495px; width: 168px; height: 168px; border-radius: 84px; background: linear-gradient(160deg, #F7F7F7, #E8E8E8); border: 1px solid #DCDCDC; box-shadow: inset 0 0 0 1px #FFFFFF"></div>
+<div style="position: absolute; left: 130px; top: 514px; width: 130px; height: 130px; border-radius: 65px; background: linear-gradient(150deg, #FAFAFA, #E4E4E4); border: 1px solid #D8D8D8; box-shadow: 0 10px 14px rgba(0,0,0,0.16); transform: rotate({{ knobDeg }}); transition: transform 0.25s cubic-bezier(0.22,1,0.36,1)"><div style="position: absolute; left: 50%; margin-left: -3px; top: 8px; width: 6px; height: 20px; border-radius: 3px; background: #D1D1D1; box-shadow: inset 0 1px 1px rgba(0,0,0,0.18)"></div></div>
+<input type="range" min="88" max="108" step="0.1" value="{{ freqN }}" onChange="{{ tune }}" aria-label="Tuning knob" style="position: absolute; left: 111px; top: 495px; width: 168px; height: 168px; margin: 0; opacity: 0; cursor: ew-resize">
+<button type="button" onClick="{{ stepBack }}" aria-label="Previous station" style="position: absolute; left: 44px; top: 559px; width: 52px; height: 40px; color: #7A7A7A; display: flex; align-items: center; justify-content: center; "><svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 6v12L2.5 12zM22 6v12l-9.5-6z"></path></svg></button>
+<button type="button" onClick="{{ stepFwd }}" aria-label="Next station" style="position: absolute; right: 44px; top: 559px; width: 52px; height: 40px; color: #7A7A7A; display: flex; align-items: center; justify-content: center; "><svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 6v12l9.5-6zM12 6v12l9.5-6z"></path></svg></button>
+<button type="button" onClick="{{ toggle }}" aria-label="{{ playLabel }}" style="position: absolute; left: 164px; top: 689px; width: 62px; height: 62px; border-radius: 31px; background: linear-gradient(160deg, #F8F8F8, #E9E9E9); border: 1px solid #D6D6D6; box-shadow: 0 4px 8px rgba(0,0,0,0.08); color: #808080; display: flex; align-items: center; justify-content: center; "><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{{ playIcon }}"></path></svg></button>
+<div style="position: absolute; left: 52px; right: 50px; top: 762px; height: 26px; display: flex; align-items: center; gap: 14px; color: #8A8A8A"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"></path></svg>
+<div style="position: relative; flex: 1; height: 26px"><div style="position: absolute; left: 0; right: 0; top: 11px; height: 5px; border-radius: 3px; background: #D6D6D6"></div><div style="position: absolute; top: 2px; width: 22px; height: 22px; border-radius: 11px; background: #FBFBFB; box-shadow: 0 2px 5px rgba(0,0,0,0.28); margin-left: -11px; left: {{ vol }}"></div>
+<input type="range" min="0" max="100" value="{{ volN }}" onChange="{{ setVol }}" aria-label="Volume" style="position: absolute; left: 0; top: 0; width: 100%; height: 26px; margin: 0; opacity: 0"></div><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 010 7M18.5 6a8 8 0 010 12"></path></svg></div>
+</div></sc-if>
+<sc-if value="{{ isIpod }}" hint-placeholder-val="{{ false }}"><div style="position: absolute; inset: 0; background: #F8F8F8; color: #111111; font-family: 'Schibsted Grotesk', Helvetica, Arial, sans-serif; overflow: hidden">
+<div style="position: absolute; left: 33px; top: 78px; width: 324px; height: 312px; border-radius: 26px; overflow: hidden; background: #BBBBBB; box-shadow: 0 10px 24px rgba(0,0,0,0.10)"><img src="{{ now.cover }}" alt="" style="width: 100%; height: 100%; object-fit: cover; display: block; filter: grayscale(1) contrast(0.92) brightness(1.05)"></div>
+<div style="position: absolute; left: 34px; right: 70px; top: 412px"><div style="font-size: 22px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ now.title }}</div><div style="margin-top: 1px; font-size: 21px; color: #8C8C8C">{{ now.artist }}</div></div>
+<button type="button" onClick="{{ more }}" aria-label="More options" style="position: absolute; right: 33px; top: 426px; width: 32px; height: 32px; border-radius: 16px; background: #EAEAEA; color: #7A7A7A; display: flex; align-items: center; justify-content: center; "><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2.2"></circle><circle cx="12" cy="12" r="2.2"></circle><circle cx="19" cy="12" r="2.2"></circle></svg></button>
+<div style="position: absolute; left: 34px; right: 34px; top: 489px; height: 22px"><div style="position: absolute; left: 0; right: 0; top: 8px; height: 5px; border-radius: 3px; background: #E2E2E2"></div><div style="position: absolute; left: 0; top: 8px; height: 5px; border-radius: 3px; background: #8E8E8E; width: {{ pct }}; transition: width 0.9s linear"></div><div style="position: absolute; top: 3px; width: 15px; height: 15px; border-radius: 8px; background: #FFFFFF; box-shadow: 0 1px 4px rgba(0,0,0,0.3); margin-left: -7px; left: {{ pct }}; transition: left 0.9s linear"></div>
+<input type="range" min="0" max="{{ now.secs }}" value="{{ pos }}" onChange="{{ seek }}" aria-label="Song position" style="position: absolute; left: 0; top: -4px; width: 100%; height: 30px; margin: 0; opacity: 0"></div>
+<div style="position: absolute; left: 34px; right: 34px; top: 512px; display: flex; justify-content: space-between; font-size: 14px; color: #8C8C8C"><span>{{ elapsed }}</span><span>{{ remaining }}</span></div>
+<div style="position: absolute; left: 78px; top: 548px; width: 234px; height: 234px; border-radius: 117px; background: linear-gradient(180deg, #EEEEEE, #E5E5E5); border: 1px solid #D2D2D2; box-shadow: 0 8px 16px rgba(0,0,0,0.06); touch-action: none" onPointerDown="{{ wheelDown }}" onPointerMove="{{ wheelMove }}">
+<button type="button" onClick="{{ menu }}" aria-label="Menu" style="position: absolute; left: 50%; margin-left: -34px; top: 16px; width: 68px; height: 36px; text-align: center; font-size: 15px; font-weight: 700; letter-spacing: 0.02em; color: #8C8C8C; display: flex; align-items: center; justify-content: center; ">MENU</button>
+<button type="button" onClick="{{ prev }}" aria-label="Previous" style="position: absolute; left: 14px; top: 99px; width: 52px; height: 36px; color: #8C8C8C; display: flex; align-items: center; justify-content: center; "><svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.5 5.5h2.2v13H3.5zM20.5 5.5v13L8 12z"></path></svg></button>
+<button type="button" onClick="{{ next }}" aria-label="Next" style="position: absolute; right: 14px; top: 99px; width: 52px; height: 36px; color: #8C8C8C; display: flex; align-items: center; justify-content: center; "><svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.3 5.5h2.2v13h-2.2zM3.5 5.5v13L16 12z"></path></svg></button>
+<button type="button" onClick="{{ toggle }}" aria-label="{{ playLabel }}" style="position: absolute; left: 50%; margin-left: -30px; bottom: 14px; width: 60px; height: 36px; color: #8C8C8C; display: flex; align-items: center; justify-content: center; "><svg width="38" height="20" viewBox="0 0 38 20" fill="currentColor" aria-hidden="true"><path d="M2 2v16l13-8z"></path><rect x="22" y="2" width="5" height="16" rx="1"></rect><rect x="30" y="2" width="5" height="16" rx="1"></rect></svg></button>
+<button type="button" onClick="{{ toggle }}" aria-label="Select" style="position: absolute; left: 71px; top: 71px; width: 91px; height: 91px; border-radius: 46px; background: #F9F9F9; border: 1px solid #D4D4D4; box-shadow: inset 0 1px 3px rgba(0,0,0,0.05)"></button></div>
+<sc-if value="{{ menuNote }}" hint-placeholder-val="{{ false }}"><div style="position: absolute; left: 50%; margin-left: -80px; top: 30px; width: 160px; height: 34px; border-radius: 17px; background: rgba(30,30,30,0.86); color: #FFFFFF; font-size: 13px; display: flex; align-items: center; justify-content: center; ">Menu · Library</div></sc-if>
+</div></sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"start":{"editor":"enum","options":["radio","ipod"],"default":"radio"},"$preview":{"width":390,"height":844}}'>
+const TRACKS = [
+  { title: 'Nodir Dhare', artist: 'Tuhin & The Ferrymen', secs: 228, cover: '../covers/nodi.svg' },
+  { title: 'Raat Jaga Pakhi', artist: 'Mitali Sen', secs: 254, cover: '../covers/raat.svg' },
+  { title: 'Signal', artist: 'Shunno Ghor', secs: 197, cover: '../covers/signal.svg' },
+  { title: 'Pahar', artist: 'Arif Noor', secs: 312, cover: '../covers/pahar.svg' },
+  { title: 'Janala', artist: 'Neel Kuthuri', secs: 221, cover: '../covers/janala.svg' },
+  { title: 'Shiuli', artist: 'Farzana Rahman', secs: 243, cover: '../covers/shiuli.svg' },
+  { title: 'Rickshaw Bell', artist: 'The Old Town Trio', secs: 176, cover: '../covers/bell.svg' },
+  { title: 'Borsha, Side B', artist: 'Rudro', secs: 289, cover: '../covers/borsha.svg' }
+];
+const STATIONS = { 88: 'Old Town FM', 92: 'River Radio', 96: 'Live Radio', 100: 'Night Bird FM', 104: 'Hill Road', 108: 'Static Hour' };
+const fmt = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s) % 60).padStart(2, '0');
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { mode: String(props.start || 'radio'), playing: true, freq: 96, vol: 39, cur: 1, pos: 23, note: false };
+  }
+  componentDidMount() { this.timer = setInterval(() => { const st = this.state; if (st.playing && st.mode === 'ipod') { if (st.pos + 1 < TRACKS[st.cur].secs) this.setState({ pos: st.pos + 1 }); else this.setState({ cur: (st.cur + 1) % TRACKS.length, pos: 0 }); } }, 1000); }
+  componentWillUnmount() { clearInterval(this.timer); }
+  renderVals() {
+    const st = this.state, now = TRACKS[st.cur];
+    const f = Math.round(st.freq * 10) / 10;
+    const x = (v) => 28 + (v - 88) * 12.15;
+    const near = Object.keys(STATIONS).map(Number).reduce((a, k) => (Math.abs(k - f) < Math.abs(a - f) ? k : a), 96);
+    const ticks = Array.from({ length: 21 }, (_, i) => ({ x: x(88 + i) + 'px', h: i % 4 === 0 ? '13px' : '8px' }));
+    const labels = [88, 92, 96, 100, 104, 108].map((v) => ({ x: x(v) + 'px', t: String(v) }));
+    const clamp = (v) => Math.max(88, Math.min(108, Math.round(v * 10) / 10));
+    return { isRadio: st.mode === 'radio', isIpod: st.mode === 'ipod',
+      playIcon: st.playing ? 'M6 5h4.2v14H6zM13.8 5H18v14h-4.2z' : 'M7 4.5v15l13-7.5z', playLabel: st.playing ? 'Pause' : 'Play',
+      toggle: () => this.setState({ playing: !st.playing }),
+      freq: f.toFixed(1), freqN: f, needle: x(f) + 'px', needleOp: st.playing ? '1' : '0.45', knobDeg: Math.round((f - 96) / 20 * 270) + 'deg',
+      station: Math.abs(near - f) < 0.8 ? STATIONS[near] : 'Live Radio', ticks, labels,
+      tune: (e) => this.setState({ freq: clamp(Number(e.target.value)) }),
+      stepBack: () => this.setState({ freq: clamp(f - 1) }), stepFwd: () => this.setState({ freq: clamp(f + 1) }),
+      vol: st.vol + '%', volN: st.vol, setVol: (e) => this.setState({ vol: Number(e.target.value) }),
+      now, pos: st.pos, pct: Math.round(st.pos / now.secs * 1000) / 10 + '%', elapsed: fmt(st.pos), remaining: '\u2212' + fmt(now.secs - st.pos),
+      seek: (e) => this.setState({ pos: Number(e.target.value) }),
+      prev: () => (st.pos > 3 ? this.setState({ pos: 0 }) : this.setState({ cur: (st.cur + TRACKS.length - 1) % TRACKS.length, pos: 0 })),
+      next: () => this.setState({ cur: (st.cur + 1) % TRACKS.length, pos: 0 }),
+      more: () => this.setState({ cur: (st.cur + 3) % TRACKS.length, pos: 0 }),
+      menu: () => { this.setState({ note: true }); clearTimeout(this.nt); this.nt = setTimeout(() => this.setState({ note: false }), 1400); }, menuNote: st.note,
+      wheelDown: (e) => { const r = e.currentTarget.getBoundingClientRect(); this.ang = Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)); },
+      wheelMove: (e) => {
+        if (!e.buttons) return;
+        const r = e.currentTarget.getBoundingClientRect(), a = Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2));
+        let d = a - (this.ang || 0); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI;
+        this.ang = a;
+        this.setState({ pos: Math.max(0, Math.min(now.secs - 1, Math.round(this.state.pos + d * 20))) });
+      } };
+  }
+}
+</script>
+</body>
+</html>
