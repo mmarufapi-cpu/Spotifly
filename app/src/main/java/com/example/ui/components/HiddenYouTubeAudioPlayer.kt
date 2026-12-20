@@ -580,9 +580,11 @@ private fun WatchPageWebViewPlayer(
         onDispose {
             webViewRef?.apply {
                 runCatching { evaluateJavascript("if(window.__spotiflyTimer){clearInterval(window.__spotiflyTimer);window.__spotiflyTimer=null;}", null) }
-                stopLoading()
-                (parent as? ViewGroup)?.removeView(this)
-                destroy()
+                runCatching { stopLoading() }
+                runCatching { clearHistory() }
+                runCatching { removeAllViews() }
+                runCatching { (parent as? ViewGroup)?.removeView(this) }
+                runCatching { destroy() }
             }
             webViewRef = null
             loadedKey = null
@@ -662,10 +664,12 @@ private fun WatchPageWebViewPlayer(
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                view?.evaluateJavascript(
-                                    buildControllerScript(latestIsPlaying, latestVolume),
-                                    null,
-                                )
+                                runCatching {
+                                    view?.evaluateJavascript(
+                                        buildControllerScript(latestIsPlaying, latestVolume),
+                                        null,
+                                    )
+                                }
                             }
 
                             override fun onRenderProcessGone(
@@ -673,17 +677,18 @@ private fun WatchPageWebViewPlayer(
                                 detail: RenderProcessGoneDetail?,
                             ): Boolean {
                                 mainHandler.post {
-                                    (view?.parent as? ViewGroup)?.removeView(view)
+                                    runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
                                     if (webViewRef === view) {
                                         webViewRef = null
                                     }
+                                    runCatching { view?.removeAllViews() }
                                     runCatching { view?.destroy() }
                                     loadedKey = null
-                                    if (rendererCrashCount < 1 && latestIsPlaying) {
+                                    if (rendererCrashCount < 2 && latestIsPlaying) {
                                         rendererCrashCount += 1
                                         mainHandler.postDelayed({
                                             playerEpoch += 1
-                                        }, 600L)
+                                        }, 700L)
                                     } else {
                                         latestOnError("Audio player stopped. Tap Retry to play.")
                                     }

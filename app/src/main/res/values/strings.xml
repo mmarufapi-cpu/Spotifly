@@ -53,8 +53,8 @@
     <string name="settings_profile_initial">S</string>
     <string name="settings_import_section">Import</string>
     <string name="settings_import_action">Import songs or playlists</string>
-    <string name="settings_youtube_browser">YouTube browser</string>
-    <string name="settings_youtube_browser_sub">Browse &amp; add</string>
+    <string name="settings_youtube_browser">Music browser</string>
+    <string name="settings_youtube_browser_sub">YT, Music &amp; Spotify</string>
     <string name="settings_clear_library">Clear imported songs</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_dark_mode">Dark mode</string>
@@ -84,8 +84,8 @@
     <string name="menu_remove_track">Remove from library</string>
     <string name="import_button">Import music</string>
     <string name="import_title">Import music</string>
-    <string name="import_subtitle">Paste a song or playlist link, or search by name.</string>
-    <string name="import_input_hint">Paste link or search songs &amp; playlists</string>
+    <string name="import_subtitle">Paste a YouTube or Spotify link, or search by name.</string>
+    <string name="import_input_hint">YouTube / Spotify link or song name</string>
     <string name="import_fetch_button">Import</string>
     <string name="import_empty_title">No songs yet</string>
     <string name="import_empty_subtitle">Import songs or playlists to start listening.</string>

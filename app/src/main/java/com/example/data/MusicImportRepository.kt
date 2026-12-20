@@ -238,9 +238,100 @@ class MusicImportRepository(context: Context) {
 
         return@withContext when {
             isYouTubeUrl(input) -> importYouTubeUrl(input, preferPlaylist = preferPlaylist)
+            SpotifyImportHelper.isSpotifyUrl(input) -> importSpotifyUrl(input)
             isHttpUrl(input) -> ImportOutcome.Error("Could not import from this link.")
             else -> searchYouTubeTracksAndPlaylists(input)
         }
+    }
+
+    private suspend fun importSpotifyUrl(rawUrl: String): ImportOutcome {
+        return SpotifyImportHelper.importSpotify(
+            rawInput = rawUrl,
+            resolveFinalUrl = ::resolveSpotifyRedirect,
+            fetchHtml = { url -> fetchText(url, desktopUa) },
+            fetchJson = ::fetchJson,
+            findPlayableYouTube = ::findBestYouTubeMatchForSpotify,
+        )
+    }
+
+    private fun resolveSpotifyRedirect(rawUrl: String): String? {
+        val candidate = if (rawUrl.startsWith("http://", ignoreCase = true) ||
+            rawUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            rawUrl
+        } else {
+            "https://$rawUrl"
+        }
+        if (!candidate.startsWith("https://", ignoreCase = true)) return null
+        return runCatching {
+            val req = Request.Builder()
+                .url(candidate)
+                .header("User-Agent", desktopUa)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val finalUrl = resp.request.url.toString()
+                if (finalUrl.startsWith("https://", ignoreCase = true) &&
+                    finalUrl.contains("spotify.com", ignoreCase = true)
+                ) {
+                    finalUrl
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun findBestYouTubeMatchForSpotify(title: String, artist: String): YouTubeResolvedMatch? {
+        val query = listOf(title, artist, "audio").filter { it.isNotBlank() }.joinToString(" ").trim()
+        if (query.isBlank()) return null
+        val html = fetchText("https://www.youtube.com/results?search_query=${encode(query)}", desktopUa)
+            ?: return null
+        val jsonStr = extractYtInitialData(html) ?: return null
+        val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return null
+        val renderers = mutableListOf<JSONObject>()
+        collectObjectsByKey(root, "videoRenderer", renderers, maxCount = 8)
+        if (renderers.isEmpty()) return null
+
+        val lowerTitle = title.lowercase()
+        val titleTokens = lowerTitle.split(Regex("[^a-z0-9\\u0980-\\u09FF]+")).filter { it.length >= 2 }
+        val artistTokens = artist.lowercase()
+            .split(Regex("[^a-z0-9\\u0980-\\u09FF]+"))
+            .filter { it.length >= 2 }
+        val avoidWords = listOf("remix", "slowed", "reverb", "8d", "cover", "live", "karaoke", "reaction", "shorts")
+
+        val best = renderers.mapNotNull { r ->
+            val vid = r.optString("videoId").takeIf { it.length == 11 } ?: return@mapNotNull null
+            val rTitle = readRunsText(r.optJSONObject("title")).orEmpty().lowercase()
+            val rArtist = (readRunsText(r.optJSONObject("ownerText"))
+                ?: readRunsText(r.optJSONObject("longBylineText"))
+                ?: "").lowercase()
+            val secs = extractVideoRendererDuration(r) ?: 0
+            // Skip clips/shorts under 45s or marathon compilations over 15 min when known
+            if (secs in 1..44 || secs > 900) return@mapNotNull null
+
+            var score = 0
+            if (rTitle.contains(lowerTitle)) score += 12
+            score += titleTokens.count { rTitle.contains(it) } * 3
+            score += artistTokens.count { rTitle.contains(it) || rArtist.contains(it) } * 2
+            if (rTitle.contains("official audio") || rTitle.contains("audio")) score += 4
+            if (rArtist.contains("topic") || rArtist.contains("vevo")) score += 3
+            for (word in avoidWords) {
+                if (!lowerTitle.contains(word) && rTitle.contains(word)) {
+                    score -= 4
+                }
+            }
+            Triple(score, vid, r)
+        }.maxByOrNull { it.first } ?: return null
+
+        val r = best.third
+        val vid = best.second
+        val secs = extractVideoRendererDuration(r) ?: 0
+        val rawThumb = extractBestThumbnail(r.optJSONObject("thumbnail"))
+        return YouTubeResolvedMatch(
+            videoId = vid,
+            secs = secs,
+            thumbnailUrl = cleanYoutubeThumbFallback(vid, rawThumb),
+        )
     }
 
     suspend fun importPlaylistCandidate(candidate: ImportCandidate): ImportOutcome = withContext(Dispatchers.IO) {

@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 enum class ImportSource(val label: String) {
     YOUTUBE("YouTube"),
     YOUTUBE_MUSIC("YT Music"),
+    SPOTIFY("Spotify"),
 }
 
 data class Track(

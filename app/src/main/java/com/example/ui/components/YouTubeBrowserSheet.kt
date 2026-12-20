@@ -80,12 +80,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.key
 import com.example.ui.theme.SchibstedGroteskFontFamily
 import com.example.ui.theme.SpotiflyBackground
 import com.example.ui.theme.SpotiflyElevated
 import com.example.ui.theme.SpotiflyGrey
 import com.example.ui.theme.SpotiflyGreyDark
 import com.example.ui.theme.SpotiflyInk
+import com.example.ui.theme.SpotiflyOnInk
 import com.example.ui.theme.SpotiflySettingsDivider
 import com.example.ui.theme.SpotiflySurfaceAlt
 import kotlinx.coroutines.delay
@@ -95,8 +97,49 @@ import java.util.regex.Pattern
 
 private const val YOUTUBE_MOBILE_HOME = "https://m.youtube.com/"
 private const val YOUTUBE_MUSIC_HOME = "https://music.youtube.com/"
+private const val SPOTIFY_WEB_HOME = "https://open.spotify.com/"
+private const val SPOTIFY_GREEN = 0xFF1DB954L
 private const val BROWSER_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+private enum class BrowserMode(val label: String, val hostLabel: String, val homeUrl: String) {
+    YOUTUBE("YouTube", "m.youtube.com", YOUTUBE_MOBILE_HOME),
+    YOUTUBE_MUSIC("YT Music", "music.youtube.com", YOUTUBE_MUSIC_HOME),
+    SPOTIFY("Spotify", "open.spotify.com", SPOTIFY_WEB_HOME),
+}
+
+private data class BrowserSpotifyMedia(
+    val type: String, // "track", "playlist", "album"
+    val id: String,
+) {
+    val isCollection: Boolean get() = type == "playlist" || type == "album"
+    val canonicalUrl: String get() = "https://open.spotify.com/$type/$id"
+}
+
+private val SPOTIFY_MEDIA_REGEX = Pattern.compile(
+    "open\\.spotify\\.com/(?:intl-[a-zA-Z-]+/)?(?:embed/)?(track|playlist|album)/([A-Za-z0-9]{15,30})",
+    Pattern.CASE_INSENSITIVE,
+)
+
+private fun extractBrowserSpotifyMedia(url: String): BrowserSpotifyMedia? {
+    val normalized = url.replace("play.spotify.com/", "open.spotify.com/", ignoreCase = true)
+    val m = SPOTIFY_MEDIA_REGEX.matcher(normalized)
+    return if (m.find()) {
+        BrowserSpotifyMedia(
+            type = m.group(1).orEmpty().lowercase(),
+            id = m.group(2).orEmpty(),
+        )
+    } else null
+}
+
+private fun detectBrowserMode(url: String): BrowserMode {
+    val lower = url.lowercase()
+    return when {
+        lower.contains("open.spotify.com") || lower.contains("spotify.com") -> BrowserMode.SPOTIFY
+        lower.contains("music.youtube.com") -> BrowserMode.YOUTUBE_MUSIC
+        else -> BrowserMode.YOUTUBE
+    }
+}
 
 private data class StagedBrowserItem(
     val key: String,
@@ -164,7 +207,13 @@ private const val JS_READ_ACTIVE_MEDIA = """
 (function() {
   try {
     var href = window.location.href || '';
-    var title = (document.title || '').replace(/\s*-\s*YouTube(\s+Music)?\s*$/i, '').trim();
+    var title = (document.title || '')
+      .replace(/\s*-\s*YouTube(\s+Music)?\s*$/i, '')
+      .replace(/\s*\|\s*Spotify\s*$/i, '')
+      .replace(/\s*-\s*song and lyrics by\s.*$/i, '')
+      .replace(/\s*-\s*playlist by\s.*$/i, '')
+      .replace(/\s*-\s*Album by\s.*$/i, '')
+      .trim();
     var vid = '';
     var mp = document.getElementById('movie_player');
     if (mp && typeof mp.getVideoData === 'function') {
@@ -199,17 +248,25 @@ fun YouTubeBrowserSheet(
     var loadProgress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
-    var isMusicMode by remember { mutableStateOf(false) }
+    var browserMode by remember { mutableStateOf(BrowserMode.YOUTUBE) }
+    var browserEpoch by remember { mutableIntStateOf(0) }
+    var rendererRecoveries by remember { mutableIntStateOf(0) }
 
     val stagedItems = remember { mutableStateListOf<StagedBrowserItem>() }
     var showStagedDrawer by remember { mutableStateOf(false) }
     var localFeedback by remember { mutableStateOf<String?>(null) }
 
-    val videoId = remember(currentUrl) { extractBrowserVideoId(currentUrl) }
-    val playlistId = remember(currentUrl) { extractBrowserPlaylistId(currentUrl) }
+    val spotifyMedia = remember(currentUrl) { extractBrowserSpotifyMedia(currentUrl) }
+    val videoId = remember(currentUrl, spotifyMedia) {
+        if (spotifyMedia != null) null else extractBrowserVideoId(currentUrl)
+    }
+    val playlistId = remember(currentUrl, spotifyMedia) {
+        if (spotifyMedia != null) null else extractBrowserPlaylistId(currentUrl)
+    }
     val isVideoAlreadyAdded = videoId != null && videoId in addedVideoIds
     val isVideoStaged = videoId != null && stagedItems.any { it.key == "v:$videoId" }
     val isPlaylistStaged = playlistId != null && stagedItems.any { it.key == "p:$playlistId" }
+    val isSpotifyStaged = spotifyMedia != null && stagedItems.any { it.key == "sp:${spotifyMedia.type}:${spotifyMedia.id}" }
 
     // Auto-clear transient status/error toast after 3.2 seconds
     LaunchedEffect(importStatus, importError, localFeedback) {
@@ -230,14 +287,16 @@ fun YouTubeBrowserSheet(
         }
     }
 
-    // Stop YouTube video audio immediately when closing the in-app browser
+    // Stop audio and clean up WebView safely when closing the in-app browser
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.let { wv ->
-                wv.stopLoading()
-                wv.loadUrl("about:blank")
-                wv.onPause()
-                wv.destroy()
+                runCatching { wv.stopLoading() }
+                runCatching { wv.loadUrl("about:blank") }
+                runCatching { wv.onPause() }
+                runCatching { wv.removeAllViews() }
+                runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+                runCatching { wv.destroy() }
             }
             webViewRef = null
         }
@@ -268,7 +327,9 @@ fun YouTubeBrowserSheet(
 
     fun triggerImmediateImport(wantPlaylistOnly: Boolean) {
         queryLiveMedia { liveUrl, vid, pid, _ ->
+            val sp = extractBrowserSpotifyMedia(liveUrl)
             when {
+                sp != null -> onImportUrl(sp.canonicalUrl, sp.isCollection)
                 wantPlaylistOnly && pid != null -> {
                     val baseHost = if (liveUrl.contains("music.youtube.com", ignoreCase = true)) {
                         "https://music.youtube.com"
@@ -291,12 +352,21 @@ fun YouTubeBrowserSheet(
 
     fun stageCurrentToQueue(preferPlaylist: Boolean) {
         queryLiveMedia { liveUrl, vid, pid, liveTitle ->
+            val sp = extractBrowserSpotifyMedia(liveUrl)
             val baseHost = if (liveUrl.contains("music.youtube.com", ignoreCase = true)) {
                 "https://music.youtube.com"
             } else {
                 "https://www.youtube.com"
             }
             val item = when {
+                sp != null -> StagedBrowserItem(
+                    key = "sp:${sp.type}:${sp.id}",
+                    url = sp.canonicalUrl,
+                    title = liveTitle.ifBlank {
+                        if (sp.type == "album") "Spotify Album" else if (sp.isCollection) "Spotify Playlist" else "Spotify Song"
+                    } + if (sp.isCollection) " (Spotify)" else "",
+                    isPlaylist = sp.isCollection,
+                )
                 preferPlaylist && pid != null -> StagedBrowserItem(
                     key = "p:$pid",
                     url = if (vid != null) "$baseHost/watch?v=$vid&list=$pid" else "$baseHost/playlist?list=$pid",
@@ -318,7 +388,7 @@ fun YouTubeBrowserSheet(
                 else -> null
             }
             if (item == null) {
-                localFeedback = "Open a song or playlist first"
+                localFeedback = "Open a song, album, or playlist first"
                 return@queryLiveMedia
             }
             val existingIdx = stagedItems.indexOfFirst { it.key == item.key }
@@ -371,14 +441,22 @@ fun YouTubeBrowserSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = if (isMusicMode) Icons.Filled.MusicNote else Icons.Filled.SmartDisplay,
+                        imageVector = when (browserMode) {
+                            BrowserMode.YOUTUBE -> Icons.Filled.SmartDisplay
+                            BrowserMode.YOUTUBE_MUSIC -> Icons.Filled.MusicNote
+                            BrowserMode.SPOTIFY -> Icons.Filled.MusicNote
+                        },
                         contentDescription = null,
-                        tint = if (isMusicMode) SpotiflyInk else Color(0xFFFF0033),
+                        tint = when (browserMode) {
+                            BrowserMode.YOUTUBE -> Color(0xFFFF0033)
+                            BrowserMode.YOUTUBE_MUSIC -> SpotiflyInk
+                            BrowserMode.SPOTIFY -> Color(SPOTIFY_GREEN)
+                        },
                         modifier = Modifier.size(16.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = pageTitle.ifBlank { if (isMusicMode) "YouTube Music" else "YouTube" },
+                            text = pageTitle.ifBlank { browserMode.label },
                             fontFamily = SchibstedGroteskFontFamily,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -388,7 +466,7 @@ fun YouTubeBrowserSheet(
                             lineHeight = 14.sp,
                         )
                         Text(
-                            text = if (isMusicMode) "music.youtube.com" else "m.youtube.com",
+                            text = browserMode.hostLabel,
                             fontSize = 10.sp,
                             color = SpotiflyGreyDark,
                             maxLines = 1,
@@ -422,42 +500,10 @@ fun YouTubeBrowserSheet(
                                     text = stagedItems.size.coerceAtMost(99).toString(),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White,
+                                    color = SpotiflyOnInk,
                                 )
                             }
                         }
-                    }
-                }
-
-                // Quick switch between YouTube and YT Music
-                Box(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("yt_browser_mode_toggle")
-                        .clickable {
-                            val nextMusic = !isMusicMode
-                            isMusicMode = nextMusic
-                            val nextUrl = if (nextMusic) YOUTUBE_MUSIC_HOME else YOUTUBE_MOBILE_HOME
-                            currentUrl = nextUrl
-                            pageTitle = if (nextMusic) "YouTube Music" else "YouTube"
-                            webViewRef?.loadUrl(nextUrl)
-                        }
-                        .padding(horizontal = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, SpotiflySettingsDivider, RoundedCornerShape(10.dp))
-                            .background(SpotiflySurfaceAlt)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = if (isMusicMode) "YT" else "Music",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = SpotiflyInk,
-                        )
                     }
                 }
 
@@ -471,6 +517,67 @@ fun YouTubeBrowserSheet(
                         tint = SpotiflyInk,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+            }
+
+            // Clean 3-platform switcher strip: YouTube · YT Music · Spotify
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BrowserMode.entries.forEach { mode ->
+                    val selected = browserMode == mode
+                    val chipBg = when {
+                        selected && mode == BrowserMode.SPOTIFY -> Color(SPOTIFY_GREEN)
+                        selected -> SpotiflyInk
+                        else -> SpotiflySurfaceAlt
+                    }
+                    val chipFg = when {
+                        selected && mode == BrowserMode.SPOTIFY -> Color.White
+                        selected -> SpotiflyOnInk
+                        else -> SpotiflyInk
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .testTag("browser_mode_${mode.name.lowercase()}")
+                            .clickable {
+                                if (browserMode != mode || currentUrl != mode.homeUrl) {
+                                    browserMode = mode
+                                    currentUrl = mode.homeUrl
+                                    pageTitle = mode.label
+                                    webViewRef?.loadUrl(mode.homeUrl)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(chipBg)
+                                .border(
+                                    width = if (selected) 0.dp else 1.dp,
+                                    color = if (selected) Color.Transparent else SpotiflySettingsDivider,
+                                    shape = RoundedCornerShape(18.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = mode.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = chipFg,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -494,99 +601,114 @@ fun YouTubeBrowserSheet(
                     .fillMaxWidth()
                     .weight(1f),
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            )
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
-                            cm.setAcceptThirdPartyCookies(this, true)
+                key(browserEpoch) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                                }
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, true)
 
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.setSupportZoom(true)
-                            settings.builtInZoomControls = false
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            settings.userAgentString = BROWSER_USER_AGENT
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                settings.safeBrowsingEnabled = true
-                            }
-
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.setSupportZoom(true)
+                                settings.builtInZoomControls = false
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                settings.userAgentString = BROWSER_USER_AGENT
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    settings.safeBrowsingEnabled = true
                                 }
 
-                                override fun onReceivedTitle(view: WebView?, title: String?) {
-                                    val cleaned = title
-                                        ?.removeSuffix(" - YouTube")
-                                        ?.removeSuffix(" - YouTube Music")
-                                        ?.trim()
-                                    if (!cleaned.isNullOrBlank() && cleaned != "about:blank") {
-                                        pageTitle = cleaned
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        loadProgress = newProgress
+                                    }
+
+                                    override fun onReceivedTitle(view: WebView?, title: String?) {
+                                        val cleaned = title
+                                            ?.removeSuffix(" - YouTube")
+                                            ?.removeSuffix(" - YouTube Music")
+                                            ?.removeSuffix(" | Spotify")
+                                            ?.trim()
+                                        if (!cleaned.isNullOrBlank() && cleaned != "about:blank") {
+                                            pageTitle = cleaned
+                                        }
                                     }
                                 }
-                            }
 
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): Boolean {
-                                    val scheme = request?.url?.scheme?.lowercase() ?: return true
-                                    return scheme != "https"
-                                }
-
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?,
-                                ): Boolean {
-                                    (view?.parent as? ViewGroup)?.removeView(view)
-                                    if (webViewRef === view) webViewRef = null
-                                    runCatching { view?.destroy() }
-                                    return true
-                                }
-
-                                override fun doUpdateVisitedHistory(
-                                    view: WebView?,
-                                    url: String?,
-                                    isReload: Boolean,
-                                ) {
-                                    super.doUpdateVisitedHistory(view, url, isReload)
-                                    if (!url.isNullOrBlank() && url != "about:blank") {
-                                        currentUrl = url
-                                        isMusicMode = url.contains("music.youtube.com", ignoreCase = true)
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): Boolean {
+                                        val scheme = request?.url?.scheme?.lowercase() ?: return true
+                                        return scheme != "https"
                                     }
-                                    canGoBack = view?.canGoBack() == true
-                                    canGoForward = view?.canGoForward() == true
-                                }
 
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    cm.flush()
-                                    if (!url.isNullOrBlank() && url != "about:blank") {
-                                        currentUrl = url
-                                        isMusicMode = url.contains("music.youtube.com", ignoreCase = true)
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
+                                        if (webViewRef === view) webViewRef = null
+                                        runCatching { view?.removeAllViews() }
+                                        runCatching { view?.destroy() }
+                                        if (rendererRecoveries < 2) {
+                                            rendererRecoveries += 1
+                                            localFeedback = "Browser recovered automatically"
+                                            browserEpoch += 1
+                                        } else {
+                                            localFeedback = "Tap reload to refresh page"
+                                        }
+                                        return true
                                     }
-                                    canGoBack = view?.canGoBack() == true
-                                    canGoForward = view?.canGoForward() == true
-                                }
-                            }
 
-                            webViewRef = this
-                            loadUrl(YOUTUBE_MOBILE_HOME)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                                    override fun doUpdateVisitedHistory(
+                                        view: WebView?,
+                                        url: String?,
+                                        isReload: Boolean,
+                                    ) {
+                                        super.doUpdateVisitedHistory(view, url, isReload)
+                                        if (!url.isNullOrBlank() && url != "about:blank") {
+                                            currentUrl = url
+                                            browserMode = detectBrowserMode(url)
+                                        }
+                                        canGoBack = view?.canGoBack() == true
+                                        canGoForward = view?.canGoForward() == true
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        runCatching { cm.flush() }
+                                        if (!url.isNullOrBlank() && url != "about:blank") {
+                                            currentUrl = url
+                                            browserMode = detectBrowserMode(url)
+                                        }
+                                        canGoBack = view?.canGoBack() == true
+                                        canGoForward = view?.canGoForward() == true
+                                    }
+                                }
+
+                                webViewRef = this
+                                val startUrl = currentUrl.takeIf { it.startsWith("https://") } ?: browserMode.homeUrl
+                                loadUrl(startUrl)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 // Floating feedback toast pill right above bottom bar
                 val feedbackText = importError ?: importStatus ?: localFeedback
@@ -612,13 +734,13 @@ fun YouTubeBrowserSheet(
                             Icon(
                                 imageVector = Icons.Filled.Check,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = SpotiflyOnInk,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
                         Text(
                             text = feedbackText.orEmpty(),
-                            color = Color.White,
+                            color = if (isError) Color.White else SpotiflyOnInk,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 2,
@@ -666,7 +788,7 @@ fun YouTubeBrowserSheet(
                     }
                     IconButton(
                         onClick = {
-                            val home = if (isMusicMode) YOUTUBE_MUSIC_HOME else YOUTUBE_MOBILE_HOME
+                            val home = browserMode.homeUrl
                             currentUrl = home
                             webViewRef?.loadUrl(home)
                         },
@@ -674,7 +796,7 @@ fun YouTubeBrowserSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Home,
-                            contentDescription = "YouTube Home",
+                            contentDescription = "Browser Home",
                             tint = SpotiflyInk,
                             modifier = Modifier.size(20.dp),
                         )
@@ -686,12 +808,17 @@ fun YouTubeBrowserSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(end = 6.dp),
                 ) {
-                    // Stage current song/playlist into the pending list so it can be added later
-                    if (videoId != null || playlistId != null) {
-                        val isStaged = if (playlistId != null) isPlaylistStaged else isVideoStaged
+                    // Stage current song/album/playlist into the pending list so it can be added later
+                    if (videoId != null || playlistId != null || spotifyMedia != null) {
+                        val isStaged = when {
+                            spotifyMedia != null -> isSpotifyStaged
+                            playlistId != null -> isPlaylistStaged
+                            else -> isVideoStaged
+                        }
+                        val isCollection = spotifyMedia?.isCollection == true || playlistId != null
                         Button(
                             onClick = {
-                                stageCurrentToQueue(preferPlaylist = playlistId != null)
+                                stageCurrentToQueue(preferPlaylist = isCollection)
                             },
                             enabled = !isImporting,
                             colors = ButtonDefaults.buttonColors(
@@ -713,7 +840,7 @@ fun YouTubeBrowserSheet(
                             Text(
                                 text = when {
                                     isStaged -> "Listed"
-                                    playlistId != null -> "List all"
+                                    isCollection -> "List all"
                                     else -> "List"
                                 },
                                 fontSize = 12.sp,
@@ -722,7 +849,7 @@ fun YouTubeBrowserSheet(
                         }
                     }
 
-                    // Primary context-aware Add button (ALWAYS expose Playlist import when list= is in URL!)
+                    // Primary context-aware Add button (supports YouTube, YT Music, and Spotify)
                     when {
                         isImporting -> {
                             Button(
@@ -730,14 +857,14 @@ fun YouTubeBrowserSheet(
                                 enabled = false,
                                 colors = ButtonDefaults.buttonColors(
                                     disabledContainerColor = SpotiflyInk,
-                                    disabledContentColor = Color.White,
+                                    disabledContentColor = SpotiflyOnInk,
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                                 modifier = Modifier.height(48.dp),
                             ) {
                                 CircularProgressIndicator(
-                                    color = Color.White,
+                                    color = SpotiflyOnInk,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -746,6 +873,33 @@ fun YouTubeBrowserSheet(
                                     text = "Adding...",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        spotifyMedia != null -> {
+                            Button(
+                                onClick = { triggerImmediateImport(wantPlaylistOnly = spotifyMedia.isCollection) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(SPOTIFY_GREEN),
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(24.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("spotify_browser_add"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (spotifyMedia.isCollection) "Add all" else "Add",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                         }
@@ -774,7 +928,7 @@ fun YouTubeBrowserSheet(
                                 onClick = { triggerImmediateImport(wantPlaylistOnly = true) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = SpotiflyInk,
-                                    contentColor = Color.White,
+                                    contentColor = SpotiflyOnInk,
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -801,7 +955,7 @@ fun YouTubeBrowserSheet(
                                 onClick = { triggerImmediateImport(wantPlaylistOnly = false) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (isVideoAlreadyAdded) SpotiflySurfaceAlt else SpotiflyInk,
-                                    contentColor = if (isVideoAlreadyAdded) SpotiflyInk else Color.White,
+                                    contentColor = if (isVideoAlreadyAdded) SpotiflyInk else SpotiflyOnInk,
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -828,7 +982,7 @@ fun YouTubeBrowserSheet(
                                 onClick = { triggerImmediateImport(wantPlaylistOnly = true) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = SpotiflyInk,
-                                    contentColor = Color.White,
+                                    contentColor = SpotiflyOnInk,
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -855,7 +1009,7 @@ fun YouTubeBrowserSheet(
                                 onClick = { showStagedDrawer = true },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = SpotiflyInk,
-                                    contentColor = Color.White,
+                                    contentColor = SpotiflyOnInk,
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -1024,7 +1178,7 @@ fun YouTubeBrowserSheet(
                             enabled = !isImporting,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SpotiflyInk,
-                                contentColor = Color.White,
+                                contentColor = SpotiflyOnInk,
                             ),
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
