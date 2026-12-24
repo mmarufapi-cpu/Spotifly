@@ -787,23 +787,23 @@ internal fun LimeBlurPlayerView(
             .background(bgDark)
             .then(if (overlay == StyleModalOverlay.NONE) params.dragModifier else Modifier),
     ) {
-        // Blurred top artwork backdrop
+        // Soft scrim artwork backdrop (no expensive RenderEffect blur)
         TrackArtwork(
             thumbnailUrl = track.thumbnailUrl,
             contentDescription = null,
+            maxDecodePx = 512,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(440.dp)
-                .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(42.dp) else Modifier),
+                .height(440.dp),
         )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to bgDark.copy(alpha = 0.25f),
-                        0.36f to bgDark.copy(alpha = 0.62f),
-                        0.56f to bgDark,
+                        0.0f to bgDark.copy(alpha = 0.42f),
+                        0.32f to bgDark.copy(alpha = 0.72f),
+                        0.54f to bgDark,
                         1.0f to bgDark,
                     ),
                 ),

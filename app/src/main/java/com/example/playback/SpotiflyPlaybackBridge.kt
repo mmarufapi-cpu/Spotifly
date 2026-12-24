@@ -69,6 +69,9 @@ object SpotiflyPlaybackBridge {
     @Volatile
     private var lastPushedSignature: String = ""
 
+    @Volatile
+    private var lastPersistedSignature: String = ""
+
     fun registerHandler(handler: PlaybackCommandHandler) {
         commandHandler = handler
     }
@@ -111,18 +114,21 @@ object SpotiflyPlaybackBridge {
         val next = raw.copy(coverBitmap = art)
         _snapshot.value = next
 
-        // Persist lightweight snapshot for widget reloads
-        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
-            putBoolean("hasTrack", next.hasTrack)
-            putString("title", next.title)
-            putString("artist", next.artist)
-            putString("sourceLabel", next.sourceLabel)
-            putString("videoId", next.videoId)
-            putString("thumbnailUrl", next.thumbnailUrl)
-            putInt("positionSecs", next.positionSecs)
-            putInt("durationSecs", next.durationSecs)
-            putBoolean("isLiked", next.isLiked)
-            apply()
+        val persistSig = "${next.hasTrack}|${next.videoId}|${next.title}|${next.artist}|${next.isPlaying}|${next.isLiked}|${next.durationSecs}|${next.positionSecs / 5}"
+        if (persistSig != lastPersistedSignature) {
+            lastPersistedSignature = persistSig
+            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+                putBoolean("hasTrack", next.hasTrack)
+                putString("title", next.title)
+                putString("artist", next.artist)
+                putString("sourceLabel", next.sourceLabel)
+                putString("videoId", next.videoId)
+                putString("thumbnailUrl", next.thumbnailUrl)
+                putInt("positionSecs", next.positionSecs)
+                putInt("durationSecs", next.durationSecs)
+                putBoolean("isLiked", next.isLiked)
+                apply()
+            }
         }
 
         // Fetch cover art bitmap asynchronously when song changes
@@ -143,7 +149,7 @@ object SpotiflyPlaybackBridge {
         val sig = "${next.videoId}|${next.isPlaying}|${next.isBuffering}|${next.isLiked}|${next.title}"
         val now = System.currentTimeMillis()
         val force = sig != lastPushedSignature
-        if (force || now - lastWidgetPushMs >= 1800L) {
+        if (force || now - lastWidgetPushMs >= 4500L) {
             lastPushedSignature = sig
             lastWidgetPushMs = now
             syncServiceAndWidgets(appCtx, next, forceWidget = force)

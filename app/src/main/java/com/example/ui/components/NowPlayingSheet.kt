@@ -41,6 +41,8 @@ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Favorite
@@ -102,6 +104,7 @@ fun NowPlayingSheet(
     onToggleShuffle: () -> Unit,
     onToggleRepeat: () -> Unit,
     onLoadLyrics: () -> Unit,
+    onToggleDownload: () -> Unit = {},
     onOpenYouTubeSignIn: () -> Unit,
     onRetryPlayback: () -> Unit,
     modifier: Modifier = Modifier,
@@ -260,7 +263,9 @@ fun NowPlayingSheet(
             .navigationBarsPadding()
             .padding(start = 28.dp, end = 28.dp, bottom = 24.dp),
     ) {
-        // Drag handle (tap or swipe down to close)
+        // Drag handle + minimalist offline download button
+        val isDownloaded = state.offlineTracks.any { it.videoId == currentTrack.videoId }
+        val dlPct = state.downloadingProgress[currentTrack.videoId]
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -272,14 +277,41 @@ fun NowPlayingSheet(
                     indication = null,
                     onClick = onClose,
                 ),
-            contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
+                    .align(Alignment.Center)
                     .size(width = 40.dp, height = 5.dp)
                     .clip(RoundedCornerShape(3.dp))
                     .background(Color.Black.copy(alpha = 0.22f)),
             )
+            IconButton(
+                onClick = onToggleDownload,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .testTag("player_download_button"),
+            ) {
+                when {
+                    dlPct != null -> CircularProgressIndicator(
+                        progress = { (dlPct / 100f).coerceIn(0.05f, 1f) },
+                        color = SpotiflyInk,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    isDownloaded -> Icon(
+                        imageVector = Icons.Filled.DownloadDone,
+                        contentDescription = "Remove offline download",
+                        tint = SpotiflyInk,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = "Download for offline",
+                        tint = SpotiflyInk,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
         }
 
         // Main center viewport (Art / Queue / Track Info)

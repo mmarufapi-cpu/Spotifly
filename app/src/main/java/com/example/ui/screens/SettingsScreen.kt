@@ -70,7 +70,7 @@ import android.widget.Toast
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.SmartDisplay
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,7 +86,6 @@ import com.example.model.PlayerStyle
 import com.example.model.SpotiflyPalette
 import com.example.model.SpotiflyUiState
 import com.example.ui.components.PROFILE_AVATAR_RES
-import com.example.ui.components.SpotiflyHeroIllustration
 import com.example.ui.components.UserAvatarCircle
 import com.example.ui.theme.SpotiflyAccent
 import com.example.ui.theme.SpotiflyBackground
@@ -103,8 +102,7 @@ import java.io.File
 @Composable
 fun SettingsScreen(
     state: SpotiflyUiState,
-    onOpenImport: () -> Unit,
-    onOpenYouTubeBrowser: () -> Unit,
+    onOpenPreferences: () -> Unit,
     onOpenYouTubeSignIn: () -> Unit,
     onClearLibrary: () -> Unit,
     onOpenStyle: () -> Unit,
@@ -118,6 +116,10 @@ fun SettingsScreen(
     onSelectPlayerStyle: (PlayerStyle) -> Unit,
     onCycleQuality: () -> Unit,
     onCycleCrossfade: () -> Unit,
+    onCycleSleepTimer: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
+    onClearCache: () -> Unit = {},
+    onClearDownloads: () -> Unit = {},
     onToggleSetting: (String) -> Unit,
     scrollObserver: @Composable (LazyListState) -> Unit,
     modifier: Modifier = Modifier,
@@ -184,7 +186,7 @@ fun SettingsScreen(
                         )
                         Text(
                             text = if (hasName) {
-                                "${state.tracks.size} imported · Tap to edit profile"
+                                "${state.tracks.size} saved · Tap to edit profile"
                             } else {
                                 "Tap to add your name & photo"
                             },
@@ -201,53 +203,28 @@ fun SettingsScreen(
                 }
             }
 
-            // Music Import section (illustration only when empty, single Import button always in Settings)
+            // Feed & taste preferences section (YouTube browser removed)
             item {
-                SectionLabel(stringResource(R.string.settings_import_section))
+                SectionLabel(stringResource(R.string.settings_account_section))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(SpotiflySurfaceAlt)
-                        .padding(14.dp),
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (state.tracks.isEmpty()) {
-                        SpotiflyHeroIllustration(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(140.dp)
-                                .clip(RoundedCornerShape(10.dp)),
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-                    Button(
-                        onClick = onOpenImport,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SpotiflyInk,
-                            contentColor = SpotiflyOnInk,
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_import_button"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_import_action),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider(thickness = 1.dp, color = SpotiflySettingsDivider)
+                    val prefCount = state.settings.preferredLanguages.size +
+                        state.settings.preferredGenres.size +
+                        state.settings.preferredArtists.size +
+                        state.settings.preferredMoods.size
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .testTag("setting_youtube_browser")
-                            .clickable(onClick = onOpenYouTubeBrowser),
+                            .testTag("setting_music_preferences")
+                            .clickable(onClick = onOpenPreferences),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -256,13 +233,13 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.SmartDisplay,
+                                imageVector = Icons.Filled.Tune,
                                 contentDescription = null,
-                                tint = Color(0xFFFF0033),
-                                modifier = Modifier.size(22.dp),
+                                tint = SpotiflyInk,
+                                modifier = Modifier.size(20.dp),
                             )
                             Text(
-                                text = stringResource(R.string.settings_youtube_browser),
+                                text = "Music taste & feed",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = SpotiflyInk,
@@ -273,7 +250,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.settings_youtube_browser_sub),
+                                text = if (prefCount > 0) "$prefCount picked" else "Tune",
                                 fontSize = 13.sp,
                                 color = SpotiflyGreyDark,
                             )
@@ -449,6 +426,65 @@ fun SettingsScreen(
                         onToggle = { onToggleSetting("loud") },
                         testTag = "setting_loud",
                     )
+                    HorizontalDivider(thickness = 1.dp, color = SpotiflySettingsDivider)
+                    val sleepLabel = when {
+                        state.sleepTimerRemainingSecs > 0 -> {
+                            val m = state.sleepTimerRemainingSecs / 60
+                            val s = state.sleepTimerRemainingSecs % 60
+                            "$m:${s.toString().padStart(2, '0')}"
+                        }
+                        state.sleepTimerMinutes > 0 -> "${state.sleepTimerMinutes} min"
+                        else -> "Off"
+                    }
+                    SettingsValueRow(
+                        label = stringResource(R.string.settings_sleep_timer),
+                        value = sleepLabel,
+                        onClick = onCycleSleepTimer,
+                        testTag = "setting_sleep_timer",
+                    )
+                }
+            }
+
+            // Data, offline downloads & background playback
+            item {
+                SectionLabel("Data & storage")
+                val offlineBytes = remember(state.offlineTracks) { state.offlineTracks.sumOf { it.sizeBytes } }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SpotiflySurfaceAlt)
+                        .padding(horizontal = 14.dp),
+                ) {
+                    SettingsValueRow(
+                        label = "Background playback",
+                        value = "On · lock screen",
+                        onClick = {},
+                        testTag = "setting_background_playback",
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = SpotiflySettingsDivider)
+                    SettingsValueRow(
+                        label = "Offline downloads",
+                        value = if (state.offlineTracks.isEmpty()) "None" else "${state.offlineTracks.size} · ${com.example.playback.AudioCache.formatBytes(offlineBytes)}",
+                        onClick = onOpenDownloads,
+                        testTag = "setting_offline_downloads",
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = SpotiflySettingsDivider)
+                    SettingsValueRow(
+                        label = "Clear audio cache",
+                        value = com.example.playback.AudioCache.formatBytes(state.audioCacheBytes),
+                        onClick = onClearCache,
+                        testTag = "setting_clear_cache",
+                    )
+                    if (state.offlineTracks.isNotEmpty()) {
+                        HorizontalDivider(thickness = 1.dp, color = SpotiflySettingsDivider)
+                        SettingsValueRow(
+                            label = "Delete all offline songs",
+                            value = "${state.offlineTracks.size}",
+                            onClick = onClearDownloads,
+                            testTag = "setting_clear_downloads",
+                        )
+                    }
                 }
             }
 

@@ -52,6 +52,7 @@ object DirectAudioEngine {
     private var userVolume: Int = 80
     private var fadeIndex: Int = 0
     private var normalizeVolume: Boolean = false
+    private var sleepFadeMultiplier: Float = 1f
 
     @Volatile
     private var listener: Listener? = null
@@ -115,7 +116,7 @@ object DirectAudioEngine {
                     return
                 }
             }
-            mainHandler.postDelayed(this, 450L)
+            mainHandler.postDelayed(this, 1000L)
         }
     }
 
@@ -162,8 +163,9 @@ object DirectAudioEngine {
             bufferingStartedAtMs = System.currentTimeMillis()
 
             val ctx = appContext ?: return@post
+            val isLocalFile = streamUrl.startsWith("file://")
             if (shouldPlay) acquireAudioFocus(ctx)
-            updateWifiLock(ctx, shouldPlay)
+            updateWifiLock(ctx, shouldPlay && !isLocalFile)
             listener?.onPlaybackState(shouldPlay, shouldPlay)
 
             val mp = MediaPlayer().apply {
@@ -231,8 +233,12 @@ object DirectAudioEngine {
 
             mediaPlayer = mp
             runCatching {
-                val headers = if (userAgent.isNotBlank()) mapOf("User-Agent" to userAgent) else emptyMap()
-                mp.setDataSource(ctx, Uri.parse(streamUrl), headers)
+                if (isLocalFile) {
+                    mp.setDataSource(streamUrl.removePrefix("file://"))
+                } else {
+                    val headers = if (userAgent.isNotBlank()) mapOf("User-Agent" to userAgent) else emptyMap()
+                    mp.setDataSource(ctx, Uri.parse(streamUrl), headers)
+                }
                 mp.prepareAsync()
             }.onFailure {
                 val failedVid = currentVideoId
@@ -288,6 +294,13 @@ object DirectAudioEngine {
         userVolume = volume.coerceIn(0, 100)
         fadeIndex = fadeIdx
         normalizeVolume = normalize
+        mainHandler.post {
+            applyCurrentVolumeIfNeeded(force = true)
+        }
+    }
+
+    fun setSleepFadeMultiplier(multiplier: Float) {
+        sleepFadeMultiplier = multiplier.coerceIn(0f, 1f)
         mainHandler.post {
             applyCurrentVolumeIfNeeded(force = true)
         }
@@ -370,7 +383,7 @@ object DirectAudioEngine {
             )
             listener?.onPlaybackState(true, false)
             mainHandler.removeCallbacks(progressRunnable)
-            mainHandler.postDelayed(progressRunnable, 400L)
+            mainHandler.postDelayed(progressRunnable, 1000L)
         }.onFailure {
             val failedVid = currentVideoId
             val resumeAt = lastKnownPosSecs
@@ -413,6 +426,7 @@ object DirectAudioEngine {
             target *= minOf(fadeIn, fadeOut)
         }
         if (isDucked) target *= 0.28f
+        target *= sleepFadeMultiplier
 
         if (force || lastAppliedVol < 0f || abs(target - lastAppliedVol) > 0.015f) {
             lastAppliedVol = target

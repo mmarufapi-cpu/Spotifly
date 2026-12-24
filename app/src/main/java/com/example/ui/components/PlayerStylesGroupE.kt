@@ -447,17 +447,19 @@ internal fun FrostedCdPlayerView(
     val muted = Color(0xFF7A7A84)
     val pill = Color(0xFFE7E7EA)
 
-    val spinTransition = rememberInfiniteTransition(label = "cdSpin")
-    val spinDeg by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 24000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "cdSpinAngle",
-    )
-    val activeSpin = if (state.isPlaying) spinDeg else 0f
+    val activeSpin = if (state.isPlaying) {
+        val spinTransition = rememberInfiniteTransition(label = "cdSpin")
+        val spinDeg by spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 24000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "cdSpinAngle",
+        )
+        spinDeg
+    } else 0f
     val progress = (state.positionSecs.toFloat() / totalSecs.toFloat()).coerceIn(0f, 1f)
 
     Box(

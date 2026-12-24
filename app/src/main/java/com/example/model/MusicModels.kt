@@ -42,6 +42,49 @@ data class PlaylistData(
     val wash: Color,
 )
 
+data class HomeShelf(
+    val title: String,
+    val items: List<Track>,
+)
+
+data class HomeFeed(
+    val shelves: List<HomeShelf>,
+    val continuationToken: String? = null,
+)
+
+data class SearchSuggestion(
+    val text: String,
+    val isQuery: Boolean = true,
+)
+
+data class SearchResultPage(
+    val songs: List<Track>,
+    val continuationToken: String? = null,
+)
+
+data class LyricLine(
+    val timeMs: Long,
+    val text: String,
+)
+
+data class MoodGenreChip(
+    val label: String,
+    val browseId: String,
+    val params: String = "",
+    val accentArgb: Long = 0L,
+)
+
+enum class HomeDialSource {
+    YOUTUBE,
+    HISTORY,
+}
+
+data class DialEntry(
+    val song: Track,
+    val pinned: Boolean = false,
+    val isNewRelease: Boolean = false,
+)
+
 enum class AppScreen {
     HOME,
     SEARCH,
@@ -50,6 +93,7 @@ enum class AppScreen {
     ARTISTS,
     ALBUMS,
     SONGS,
+    DOWNLOADS,
     SETTINGS,
     DETAIL,
 }
@@ -125,6 +169,13 @@ data class SettingsState(
     val userName: String = "",
     val avatarIndex: Int = -1,
     val customAvatarUri: String = "",
+    val hasCompletedOnboarding: Boolean = false,
+    val preferredLanguages: List<String> = emptyList(),
+    val preferredGenres: List<String> = emptyList(),
+    val dislikedGenres: List<String> = emptyList(),
+    val preferredArtists: List<String> = emptyList(),
+    val preferredMoods: List<String> = emptyList(),
+    val homeDialSource: HomeDialSource = HomeDialSource.YOUTUBE,
 )
 
 data class SpotiflyUiState(
@@ -180,6 +231,32 @@ data class SpotiflyUiState(
     val importError: String? = null,
     val importStatus: String? = null,
     val importCandidates: List<ImportCandidate> = emptyList(),
+    val quickPickTrackIds: List<String> = emptyList(),
+    val recentPlayedTrackIds: List<String> = emptyList(),
+    val rankedArtistKeys: List<String> = emptyList(),
+    val searchSuggestions: List<String> = emptyList(),
+    val sleepTimerMinutes: Int = 0,
+    val sleepTimerRemainingSecs: Int = 0,
+    val feedQuickPicks: List<Track> = emptyList(),
+    val feedTrending: List<Track> = emptyList(),
+    val feedDiscover: List<Track> = emptyList(),
+    val isLoadingFeed: Boolean = false,
+    val feedError: String? = null,
+    val liveSearchTracks: List<Track> = emptyList(),
+    val isSearchingLive: Boolean = false,
+    val liveSearchError: String? = null,
+    val isOnboardingOpen: Boolean = false,
+    val homeShelves: List<HomeShelf> = emptyList(),
+    val newReleasesShelf: List<Track> = emptyList(),
+    val moodGenreChips: List<MoodGenreChip> = emptyList(),
+    val homeContinuationToken: String? = null,
+    val isLoadingMoreHome: Boolean = false,
+    val speedDialEntries: List<DialEntry> = emptyList(),
+    val artistDialNames: List<String> = emptyList(),
+    val activeMoodFilter: String? = null,
+    val offlineTracks: List<com.example.download.OfflineTrack> = emptyList(),
+    val downloadingProgress: Map<String, Int> = emptyMap(),
+    val audioCacheBytes: Long = 0L,
 )
 
 object SpotiflyPalette {
@@ -207,6 +284,7 @@ object SpotiflyPalette {
 
     val QUALITY_OPTIONS = listOf("High", "Lossless", "Data saver")
     val FADE_OPTIONS = listOf("Off", "4 sec", "8 sec")
+    val SLEEP_TIMER_OPTIONS = listOf(0, 15, 30, 45, 60)
     val STYLE_ROWS = listOf("Cover shape", "Background", "Progress bar", "Buttons")
 
     fun tintForKey(key: String): Color {

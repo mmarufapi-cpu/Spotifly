@@ -79,17 +79,19 @@ internal fun VinylMinimalPlayerView(
     var overlay by remember(track.id) { mutableStateOf(StyleModalOverlay.NONE) }
     val sparseBars = remember { generateSparseBars(32) }
 
-    val spinTransition = rememberInfiniteTransition(label = "vinylSpin")
-    val spinAngle by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 18000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "vinylSpinAngle",
-    )
-    val rotationDeg = if (state.isPlaying) spinAngle else 0f
+    val rotationDeg = if (state.isPlaying) {
+        val spinTransition = rememberInfiniteTransition(label = "vinylSpin")
+        val spinAngle by spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 18000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "vinylSpinAngle",
+        )
+        spinAngle
+    } else 0f
 
     Box(
         modifier = modifier

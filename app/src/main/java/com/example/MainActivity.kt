@@ -53,15 +53,15 @@ import com.example.model.AppScreen
 import com.example.model.DetailKind
 import com.example.ui.components.FloatingNavigationAndMiniPlayer
 import com.example.ui.components.HiddenYouTubeAudioPlayer
-import com.example.ui.components.ImportMusicSheet
 import com.example.ui.components.NowPlayingSheet
 import com.example.ui.components.TrackMoreMenuSheet
-import com.example.ui.components.YouTubeBrowserSheet
 import com.example.ui.components.YouTubeSignInSheet
 import com.example.ui.screens.AlbumsScreen
 import com.example.ui.screens.ArtistsScreen
 import com.example.ui.screens.DetailScreen
+import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PlaylistDetailScreen
 import com.example.ui.screens.PlaylistsScreen
 import com.example.ui.screens.SearchScreen
@@ -81,13 +81,13 @@ class MainActivity : ComponentActivity() {
                 ImageLoader.Builder(applicationContext)
                     .memoryCache {
                         MemoryCache.Builder(applicationContext)
-                            .maxSizePercent(0.25)
+                            .maxSizePercent(0.15)
                             .build()
                     }
                     .diskCache {
                         DiskCache.Builder()
                             .directory(File(applicationContext.filesDir, "spotifly_image_cache"))
-                            .maxSizeBytes(250L * 1024L * 1024L)
+                            .maxSizeBytes(64L * 1024L * 1024L)
                             .build()
                     }
                     .respectCacheHeaders(false)
@@ -134,9 +134,8 @@ fun SpotiflyApp(
     }
 
     BackHandler(
-        enabled = state.showYouTubeBrowser ||
+        enabled = (state.isOnboardingOpen && state.settings.hasCompletedOnboarding) ||
             state.showYouTubeSignInSheet ||
-            state.isImportSheetOpen ||
             state.menuTrackId != null ||
             state.isPlayerOpen ||
             state.isStyleOpen ||
@@ -211,37 +210,39 @@ fun SpotiflyApp(
                     AppScreen.HOME -> HomeScreen(
                         state = state,
                         onOpenSettings = { viewModel.goScreen(AppScreen.SETTINGS) },
-                        onOpenImport = { viewModel.openImportSheet() },
-                        onPlayTrack = viewModel::playTrackById,
-                        onOpenMenu = viewModel::openTrackMenu,
-                        onOpenArtist = { id ->
-                            viewModel.openDetail(DetailKind.ARTIST, id)
-                        },
+                        onOpenPreferences = viewModel::openOnboardingPreferences,
+                        onRefreshFeed = { viewModel.loadHomeFeed(force = true) },
+                        onLoadMore = viewModel::loadMoreHome,
+                        onToggleDialSource = viewModel::toggleHomeDialSource,
+                        onSelectMoodChip = viewModel::selectMoodChip,
+                        onPlayStreamTrack = viewModel::playStreamTrack,
+                        onOpenLiveMenu = viewModel::openLiveTrackMenu,
+                        onOpenArtistByName = viewModel::openArtistByName,
                         scrollObserver = scrollObserver,
                     )
 
                     AppScreen.SEARCH -> SearchScreen(
                         state = state,
                         onQueryChange = viewModel::onSearchQueryChange,
+                        onRunLiveSearch = viewModel::runLiveSearchNow,
                         onClearQuery = viewModel::clearSearchQuery,
                         onUseRecent = viewModel::useRecentSearch,
                         onRemoveRecent = viewModel::removeRecentSearch,
                         onClearRecent = viewModel::clearRecentSearches,
                         onSelectFilter = viewModel::selectSearchFilter,
-                        onOpenDetail = { kind, id, shouldRemember ->
+                        onOpenLiveDetail = { kind, track, shouldRemember ->
                             if (shouldRemember) viewModel.rememberCurrentSearch()
-                            viewModel.openDetail(kind, id)
+                            viewModel.openLiveDetail(kind, track)
                         },
                         onOpenPlaylist = { pid ->
                             viewModel.rememberCurrentSearch()
                             viewModel.openPlaylist(pid)
                         },
-                        onPlayTrack = { id, shouldRemember ->
+                        onPlayStreamTrack = { track, ctx, shouldRemember ->
                             if (shouldRemember) viewModel.rememberCurrentSearch()
-                            viewModel.playTrackById(id)
+                            viewModel.playStreamTrack(track, ctx)
                         },
-                        onOpenMenu = viewModel::openTrackMenu,
-                        onOpenImport = { viewModel.openImportSheet() },
+                        onOpenLiveMenu = viewModel::openLiveTrackMenu,
                         scrollObserver = scrollObserver,
                     )
 
@@ -267,7 +268,7 @@ fun SpotiflyApp(
                         onDismissCreateDialog = viewModel::closeCreatePlaylistDialog,
                         onCreatePlaylist = viewModel::createPlaylist,
                         onOpenPlaylist = viewModel::openPlaylist,
-                        onOpenImport = { viewModel.openImportSheet() },
+                        onOpenImport = { viewModel.goScreen(AppScreen.SEARCH) },
                         scrollObserver = scrollObserver,
                     )
 
@@ -293,7 +294,7 @@ fun SpotiflyApp(
                             viewModel.openDetail(DetailKind.ARTIST, id)
                         },
                         onJumpToLetter = viewModel::jumpToArtistLetter,
-                        onOpenImport = { viewModel.openImportSheet() },
+                        onOpenImport = { viewModel.goScreen(AppScreen.SEARCH) },
                         scrollObserver = scrollObserver,
                         avatarIndex = state.settings.avatarIndex,
                         customAvatarUri = state.settings.customAvatarUri,
@@ -305,7 +306,7 @@ fun SpotiflyApp(
                         onSelectSection = viewModel::goScreen,
                         onPullAlbum = viewModel::toggleAlbumPull,
                         onPlayTrack = viewModel::playTrackById,
-                        onOpenImport = { viewModel.openImportSheet() },
+                        onOpenImport = { viewModel.goScreen(AppScreen.SEARCH) },
                         scrollObserver = scrollObserver,
                     )
 
@@ -325,14 +326,29 @@ fun SpotiflyApp(
                         onCycleSort = viewModel::cycleSongSort,
                         onPlayTrack = viewModel::playTrackById,
                         onOpenMenu = viewModel::openTrackMenu,
-                        onOpenImport = { viewModel.openImportSheet() },
+                        onOpenImport = { viewModel.goScreen(AppScreen.SEARCH) },
+                        scrollObserver = scrollObserver,
+                    )
+
+                    AppScreen.DOWNLOADS -> DownloadsScreen(
+                        state = state,
+                        onOpenSettings = { viewModel.goScreen(AppScreen.SETTINGS) },
+                        onSelectSection = viewModel::goScreen,
+                        onPlayOffline = viewModel::playOfflineTrack,
+                        onShuffleOffline = {
+                            if (state.offlineTracks.isNotEmpty()) {
+                                val pick = state.offlineTracks.random()
+                                viewModel.playOfflineTrack(pick, state.offlineTracks)
+                            }
+                        },
+                        onRemoveOffline = viewModel::removeOfflineDownload,
+                        onExploreMusic = { viewModel.goScreen(AppScreen.SEARCH) },
                         scrollObserver = scrollObserver,
                     )
 
                     AppScreen.SETTINGS -> SettingsScreen(
                         state = state,
-                        onOpenImport = { viewModel.openImportSheet() },
-                        onOpenYouTubeBrowser = viewModel::openYouTubeBrowser,
+                        onOpenPreferences = viewModel::openOnboardingPreferences,
                         onOpenYouTubeSignIn = viewModel::openYouTubeSignIn,
                         onClearLibrary = viewModel::clearLibrary,
                         onOpenStyle = viewModel::openStyleSettings,
@@ -350,6 +366,10 @@ fun SpotiflyApp(
                         },
                         onCycleQuality = viewModel::cycleAudioQuality,
                         onCycleCrossfade = viewModel::cycleCrossfade,
+                        onCycleSleepTimer = viewModel::cycleSleepTimer,
+                        onOpenDownloads = { viewModel.goScreen(AppScreen.DOWNLOADS) },
+                        onClearCache = viewModel::clearAudioCache,
+                        onClearDownloads = viewModel::clearAllDownloads,
                         onToggleSetting = viewModel::toggleSetting,
                         scrollObserver = scrollObserver,
                     )
@@ -377,22 +397,15 @@ fun SpotiflyApp(
             TrackMoreMenuSheet(
                 track = menuTrack,
                 isLiked = menuTrack.id in state.likedTrackIds,
+                isDownloaded = state.offlineTracks.any { it.videoId == menuTrack.videoId },
+                downloadProgress = state.downloadingProgress[menuTrack.videoId],
                 onDismiss = viewModel::closeTrackMenu,
                 onPlayNow = viewModel::menuPlayNow,
                 onToggleLike = viewModel::menuToggleLike,
+                onToggleDownload = viewModel::menuToggleDownload,
                 onAddToFavoritesPlaylist = viewModel::menuAddToFavoritesPlaylist,
                 onGoToAlbums = viewModel::menuGoToAlbums,
                 onRemoveTrack = viewModel::menuRemoveTrack,
-            )
-        }
-
-        if (state.isImportSheetOpen) {
-            ImportMusicSheet(
-                state = state,
-                onDismiss = viewModel::closeImportSheet,
-                onInputChange = viewModel::onImportInputChange,
-                onSubmit = viewModel::submitImport,
-                onImportCandidate = viewModel::importCandidate,
             )
         }
 
@@ -421,6 +434,9 @@ fun SpotiflyApp(
                 onToggleShuffle = viewModel::toggleShuffle,
                 onToggleRepeat = viewModel::toggleRepeat,
                 onLoadLyrics = viewModel::loadLyricsForCurrentTrack,
+                onToggleDownload = {
+                    currentTrack?.let { viewModel.toggleDownloadTrack(it) }
+                },
                 onOpenYouTubeSignIn = viewModel::openYouTubeSignIn,
                 onRetryPlayback = viewModel::retryPlayback,
             )
@@ -433,19 +449,12 @@ fun SpotiflyApp(
             )
         }
 
-        if (state.showYouTubeBrowser) {
-            val addedVideoIds = remember(state.tracks) {
-                state.tracks.map { it.videoId }.toSet()
-            }
-            YouTubeBrowserSheet(
-                addedVideoIds = addedVideoIds,
-                isImporting = state.isBrowserImporting,
-                importStatus = state.browserImportStatus,
-                importError = state.browserImportError,
-                onImportUrl = viewModel::importFromBrowserUrl,
-                onImportQueue = viewModel::importBrowserQueue,
-                onClearFeedback = viewModel::clearBrowserFeedback,
-                onDismiss = viewModel::closeYouTubeBrowser,
+        if (state.isOnboardingOpen) {
+            OnboardingScreen(
+                initialSettings = state.settings,
+                isEditingFromSettings = state.settings.hasCompletedOnboarding,
+                onComplete = viewModel::completeOnboarding,
+                onSkip = viewModel::skipOnboarding,
             )
         }
 
@@ -453,8 +462,8 @@ fun SpotiflyApp(
         var showSplash by remember { mutableStateOf(true) }
         val splashScale = remember { Animatable(0.88f) }
         LaunchedEffect(Unit) {
-            splashScale.animateTo(1f, animationSpec = tween(durationMillis = 520))
-            delay(850)
+            splashScale.animateTo(1f, animationSpec = tween(durationMillis = 360))
+            delay(450)
             showSplash = false
         }
         AnimatedVisibility(

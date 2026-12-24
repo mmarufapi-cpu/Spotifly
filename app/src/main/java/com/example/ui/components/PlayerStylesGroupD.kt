@@ -130,17 +130,19 @@ internal fun PaperVinylPlayerView(
     val ink = Color(0xFF1B1B1B)
     val muted = Color(0xFF75736D)
 
-    val spinTransition = rememberInfiniteTransition(label = "paperVinylSpin")
-    val spinDeg by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 14000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "paperVinylAngle",
-    )
-    val activeSpin = if (state.isPlaying) spinDeg else 0f
+    val activeSpin = if (state.isPlaying) {
+        val spinTransition = rememberInfiniteTransition(label = "paperVinylSpin")
+        val spinDeg by spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 14000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "paperVinylAngle",
+        )
+        spinDeg
+    } else 0f
 
     Box(
         modifier = modifier

@@ -4,9 +4,22 @@ import android.app.Application
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.HomeDial
 import com.example.data.ImportOutcome
+import com.example.data.ListeningHistoryStore
+import com.example.data.LiveMusicCatalog
 import com.example.data.MusicImportRepository
 import com.example.data.PersistedLibrary
+import com.example.data.innertube.PlaybackTracker
+import com.example.data.lyrics.LrcLibClient
+import com.example.data.repository.YtMusicRepository
+import com.example.download.DownloadService
+import com.example.download.OfflineDownloadsStore
+import com.example.download.OfflineTrack
+import com.example.model.HomeDialSource
+import com.example.model.MoodGenreChip
+import com.example.playback.AudioCache
+import com.example.ui.screens.OnboardingPreferences
 import com.example.model.AppScreen
 import com.example.model.DetailKind
 import com.example.model.ImportCandidate
@@ -23,10 +36,15 @@ import com.example.model.Track
 import com.example.playback.DirectAudioEngine
 import com.example.playback.PlaybackCommandHandler
 import com.example.playback.PlaybackSnapshot
+import com.example.playback.SleepTimer
 import com.example.playback.SpotiflyPlaybackBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -48,6 +66,9 @@ data class ResolvedPlayback(
 class SpotiflyViewModel(application: Application) : AndroidViewModel(application), PlaybackCommandHandler {
     private val appContext = application.applicationContext
     private val repository = MusicImportRepository(appContext)
+    private val historyStore = ListeningHistoryStore(appContext)
+    private val playbackTracker = PlaybackTracker(historyStore)
+    private val liveCatalog = LiveMusicCatalog()
 
     private val _uiState = MutableStateFlow(SpotiflyUiState())
     val uiState: StateFlow<SpotiflyUiState> = _uiState.asStateFlow()
@@ -60,9 +81,30 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
     val resolvedPlayback: StateFlow<ResolvedPlayback> = _resolvedPlayback.asStateFlow()
     private var resolveJob: kotlinx.coroutines.Job? = null
     private var lyricsJob: kotlinx.coroutines.Job? = null
+    private var suggestionJob: kotlinx.coroutines.Job? = null
+    private var liveSearchJob: kotlinx.coroutines.Job? = null
+    private var feedJob: kotlinx.coroutines.Job? = null
+    private val persistDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private var autoQueue: List<Track> = emptyList()
     private var streamRetryCounts = mutableMapOf<String, Int>()
     private var pendingResumeSecsByVideo = mutableMapOf<String, Int>()
     private var lastSavedProgressMs: Long = 0L
+    private var lastListenTickSecs: Int = -1
+    private var lastListenTickVideoId: String = ""
+    private var lastHistoryFlushMs: Long = 0L
+
+    private val sleepTimer = SleepTimer(
+        scope = viewModelScope,
+        onFadeMultiplier = { DirectAudioEngine.setSleepFadeMultiplier(it) },
+        onTimerFinished = {
+            DirectAudioEngine.setPlaying(appContext, false)
+            _uiState.update { state ->
+                val next = state.copy(isPlaying = false, isBuffering = false)
+                persist(next)
+                next
+            }
+        },
+    )
 
     private val directAudioListener = object : DirectAudioEngine.Listener {
         override fun onProgress(currentSecs: Int, durationSecs: Int) {
@@ -122,6 +164,7 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
         }
         val restoredPos = if (trackDur > 0) rawSavedPos.coerceIn(0, trackDur) else rawSavedPos.coerceAtLeast(0)
 
+        val initialDial = HomeDial.build(saved.tracks, historyStore.history.value)
         _uiState.update {
             it.copy(
                 tracks = saved.tracks,
@@ -135,39 +178,313 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
                 actualDurationSecs = trackDur,
                 isPlaying = liveIdx >= 0 && DirectAudioEngine.isPlayingNow(),
                 isBuffering = liveIdx >= 0 && DirectAudioEngine.isBufferingNow(),
+                quickPickTrackIds = initialDial.quickPickTrackIds,
+                recentPlayedTrackIds = initialDial.recentPlayedTrackIds,
+                rankedArtistKeys = initialDial.rankedArtistKeys,
+                isOnboardingOpen = !saved.settings.hasCompletedOnboarding,
             )
         }
+        OfflineDownloadsStore.init(appContext)
         DirectAudioEngine.setListener(directAudioListener)
         SpotiflyPlaybackBridge.registerHandler(this)
+        recomputeDials()
+        if (saved.settings.hasCompletedOnboarding) {
+            loadHomeFeed()
+        }
         viewModelScope.launch {
-            _uiState.collect { state ->
-                val track = currentTrack(state)
-                val dur = if (state.actualDurationSecs > 0) state.actualDurationSecs else (track?.secs ?: 0)
-                SpotiflyPlaybackBridge.updateFromApp(
-                    appContext,
+            OfflineDownloadsStore.downloads.collect { list ->
+                _uiState.update { it.copy(offlineTracks = list) }
+            }
+        }
+        viewModelScope.launch {
+            OfflineDownloadsStore.progress.collect { prog ->
+                _uiState.update { it.copy(downloadingProgress = prog) }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = AudioCache.sizeBytes(appContext)
+            _uiState.update { it.copy(audioCacheBytes = bytes) }
+        }
+        viewModelScope.launch {
+            playbackTracker.registeredPlays.collect { plays ->
+                if (plays > 0) recomputeDials()
+            }
+        }
+        viewModelScope.launch {
+            sleepTimer.selectedMinutes.collect { mins ->
+                _uiState.update { it.copy(sleepTimerMinutes = mins) }
+            }
+        }
+        viewModelScope.launch {
+            sleepTimer.remainingSeconds.collect { secs ->
+                _uiState.update { it.copy(sleepTimerRemainingSecs = secs) }
+            }
+        }
+        viewModelScope.launch {
+            _uiState
+                .map { state ->
+                    val track = currentTrack(state)
+                    val dur = if (state.actualDurationSecs > 0) state.actualDurationSecs else (track?.secs ?: 0)
                     PlaybackSnapshot(
                         hasTrack = track != null,
                         title = track?.title ?: "Spotifly",
-                        artist = track?.artist ?: "Tap to play music",
-                        sourceLabel = if (track != null) "Imported from ${track.source.label}" else "Spotifly",
+                        artist = track?.artist ?: "Tap play to listen",
+                        sourceLabel = if (track != null) track.source.label else "Spotifly",
                         videoId = track?.videoId.orEmpty(),
                         thumbnailUrl = track?.thumbnailUrl.orEmpty(),
                         isPlaying = state.isPlaying,
                         isBuffering = state.isBuffering,
-                        positionSecs = state.positionSecs,
+                        positionSecs = if (state.isPlaying) (state.positionSecs / 5) * 5 else state.positionSecs,
                         durationSecs = dur,
                         isLiked = track != null && track.id in state.likedTrackIds,
-                    ),
-                )
-            }
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { snap ->
+                    SpotiflyPlaybackBridge.updateFromApp(appContext, snap)
+                }
         }
     }
 
     override fun onCleared() {
+        historyStore.flush()
+        DirectAudioEngine.setSleepFadeMultiplier(1f)
         persist(_uiState.value)
         DirectAudioEngine.setListener(null)
         SpotiflyPlaybackBridge.unregisterHandler(this)
         super.onCleared()
+    }
+
+    private fun recomputeDials(state: SpotiflyUiState = _uiState.value) {
+        val dial = HomeDial.build(state.tracks, historyStore.history.value)
+        val recents = historyStore.recents(36)
+        val mostPlayed = historyStore.mostPlayed(36)
+        val topArtists = historyStore.topArtists(20)
+        val arrangedShelves = HomeDial.arrangedForHome(state.homeShelves)
+        val speedDial = HomeDial.buildPool(
+            source = state.settings.homeDialSource,
+            shelves = arrangedShelves,
+            recents = recents,
+            mostPlayed = mostPlayed,
+        )
+        val artistDial = HomeDial.buildArtistDial(
+            mostPlayedArtists = topArtists,
+            preferredArtists = state.settings.preferredArtists,
+            shelves = arrangedShelves,
+        )
+        _uiState.update {
+            it.copy(
+                quickPickTrackIds = dial.quickPickTrackIds,
+                recentPlayedTrackIds = dial.recentPlayedTrackIds,
+                rankedArtistKeys = dial.rankedArtistKeys,
+                speedDialEntries = speedDial,
+                artistDialNames = artistDial,
+            )
+        }
+    }
+
+    private fun refreshHomeDial(state: SpotiflyUiState = _uiState.value) = recomputeDials(state)
+
+    private fun recordTrackStart(track: Track) {
+        lastListenTickSecs = 0
+        lastListenTickVideoId = track.videoId
+        playbackTracker.onTrackStarted(track)
+    }
+
+    fun openOnboardingPreferences() {
+        _uiState.update { it.copy(isOnboardingOpen = true) }
+    }
+
+    fun skipOnboarding() {
+        val wasFirstRun = !_uiState.value.settings.hasCompletedOnboarding
+        _uiState.update { state ->
+            val next = state.copy(
+                isOnboardingOpen = false,
+                settings = state.settings.copy(hasCompletedOnboarding = true),
+            )
+            persist(next)
+            next
+        }
+        if (wasFirstRun || _uiState.value.homeShelves.isEmpty()) {
+            loadHomeFeed(force = true)
+        }
+    }
+
+    fun completeOnboarding(prefs: OnboardingPreferences) {
+        _uiState.update { state ->
+            val updatedSettings = state.settings.copy(
+                userName = prefs.userName.ifBlank { state.settings.userName },
+                hasCompletedOnboarding = true,
+                preferredLanguages = prefs.preferredLanguages,
+                preferredGenres = prefs.preferredGenres,
+                dislikedGenres = prefs.dislikedGenres,
+                preferredArtists = prefs.preferredArtists,
+                preferredMoods = prefs.preferredMoods,
+            )
+            val next = state.copy(
+                settings = updatedSettings,
+                isOnboardingOpen = false,
+                activeMoodFilter = null,
+            )
+            persist(next)
+            next
+        }
+        recomputeDials()
+        loadHomeFeed(force = true)
+    }
+
+    fun toggleHomeDialSource() {
+        _uiState.update { state ->
+            val nextSrc = if (state.settings.homeDialSource == HomeDialSource.YOUTUBE) {
+                HomeDialSource.HISTORY
+            } else HomeDialSource.YOUTUBE
+            val next = state.copy(settings = state.settings.copy(homeDialSource = nextSrc))
+            persist(next)
+            next
+        }
+        recomputeDials()
+    }
+
+    fun loadHomeFeed(force: Boolean = false) {
+        val current = _uiState.value
+        if (!force && (current.isLoadingFeed || current.homeShelves.isNotEmpty())) return
+        feedJob?.cancel()
+        _uiState.update { it.copy(isLoadingFeed = true, feedError = null) }
+        feedJob = viewModelScope.launch {
+            val feed = runCatching { liveCatalog.fetchHomeFeed(_uiState.value.settings) }.getOrNull()
+            if (feed != null && feed.allTracks.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        homeShelves = feed.shelves,
+                        newReleasesShelf = feed.newReleases,
+                        moodGenreChips = feed.moodGenres,
+                        homeContinuationToken = feed.continuationToken,
+                        feedQuickPicks = feed.quickPicks,
+                        feedTrending = feed.trending,
+                        feedDiscover = feed.discoverMore,
+                        isLoadingFeed = false,
+                        feedError = null,
+                        activeMoodFilter = null,
+                    )
+                }
+                recomputeDials()
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isLoadingFeed = false,
+                        feedError = "Could not load music feed. Check your connection.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadMoreHome() {
+        val current = _uiState.value
+        val token = current.homeContinuationToken ?: return
+        if (current.isLoadingMoreHome) return
+        _uiState.update { it.copy(isLoadingMoreHome = true) }
+        viewModelScope.launch {
+            val (moreShelves, nextToken) = liveCatalog.fetchMoreHome(token)
+            _uiState.update { state ->
+                val existingTitles = state.homeShelves.map { it.title.lowercase() }.toSet()
+                val fresh = moreShelves.filter { it.title.lowercase() !in existingTitles }
+                state.copy(
+                    homeShelves = state.homeShelves + fresh,
+                    homeContinuationToken = nextToken,
+                    isLoadingMoreHome = false,
+                )
+            }
+            recomputeDials()
+        }
+    }
+
+    fun selectMoodChip(chip: MoodGenreChip) {
+        val current = _uiState.value
+        if (current.activeMoodFilter == chip.label) {
+            loadHomeFeed(force = true)
+            return
+        }
+        _uiState.update { it.copy(activeMoodFilter = chip.label, isLoadingFeed = true) }
+        viewModelScope.launch {
+            val tracks = liveCatalog.fetchMoodTracks(chip)
+            if (tracks.isNotEmpty()) {
+                _uiState.update { state ->
+                    val moodShelf = com.example.model.HomeShelf(chip.label, tracks)
+                    val others = state.homeShelves.filterNot { it.title.equals(chip.label, true) }
+                    state.copy(
+                        homeShelves = listOf(moodShelf) + others,
+                        isLoadingFeed = false,
+                        feedError = null,
+                    )
+                }
+                recomputeDials()
+            } else {
+                _uiState.update { it.copy(isLoadingFeed = false) }
+            }
+        }
+    }
+
+    fun openArtistByName(artistName: String) {
+        val clean = artistName.trim()
+        if (clean.isEmpty()) return
+        goScreen(AppScreen.SEARCH)
+        runLiveSearchNow(clean)
+    }
+
+    private fun ensureTrackInList(track: Track): Int {
+        var resolvedIndex = -1
+        _uiState.update { state ->
+            val existingIdx = state.tracks.indexOfFirst { it.id == track.id || (track.videoId.isNotBlank() && it.videoId == track.videoId) }
+            if (existingIdx >= 0) {
+                resolvedIndex = existingIdx
+                state
+            } else {
+                val updated = state.tracks + track
+                resolvedIndex = updated.lastIndex
+                val next = state.copy(tracks = updated)
+                persist(next)
+                next
+            }
+        }
+        return resolvedIndex
+    }
+
+    fun playStreamTrack(track: Track, contextTracks: List<Track> = emptyList()) {
+        if (contextTracks.isNotEmpty()) {
+            autoQueue = contextTracks.distinctBy { it.videoId }
+        }
+        val idx = ensureTrackInList(track)
+        if (idx >= 0) {
+            playTrackByIndex(idx)
+        }
+    }
+
+    fun openLiveDetail(kind: DetailKind, track: Track) {
+        val idx = ensureTrackInList(track)
+        val id = _uiState.value.tracks.getOrNull(idx)?.id ?: track.id
+        openDetail(kind, id)
+    }
+
+    fun openLiveArtist(track: Track) {
+        openLiveDetail(DetailKind.ARTIST, track)
+    }
+
+    fun openLiveTrackMenu(track: Track) {
+        val idx = ensureTrackInList(track)
+        val id = _uiState.value.tracks.getOrNull(idx)?.id ?: track.id
+        openTrackMenu(id)
+    }
+
+    fun toggleSaveLiveTrack(track: Track) {
+        val idx = ensureTrackInList(track)
+        val id = _uiState.value.tracks.getOrNull(idx)?.id ?: return
+        _uiState.update { state ->
+            val nextLiked = if (id in state.likedTrackIds) state.likedTrackIds - id else state.likedTrackIds + id
+            val next = state.copy(likedTrackIds = nextLiked)
+            persist(next)
+            next
+        }
     }
 
     override fun onExternalPlayPause() = togglePlayPause()
@@ -186,18 +503,19 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
 
     private fun persist(state: SpotiflyUiState = _uiState.value) {
         val current = state.tracks.getOrNull(state.currentTrackIndex)
-        repository.saveLibrary(
-            PersistedLibrary(
-                tracks = state.tracks,
-                playlists = state.playlists,
-                likedTrackIds = state.likedTrackIds,
-                recentSearches = state.recentSearches,
-                settings = state.settings,
-                lastTrackId = current?.id.orEmpty(),
-                lastVideoId = current?.videoId.orEmpty(),
-                lastPositionSecs = state.positionSecs.coerceAtLeast(0),
-            )
+        val snapshot = PersistedLibrary(
+            tracks = state.tracks,
+            playlists = state.playlists,
+            likedTrackIds = state.likedTrackIds,
+            recentSearches = state.recentSearches,
+            settings = state.settings,
+            lastTrackId = current?.id.orEmpty(),
+            lastVideoId = current?.videoId.orEmpty(),
+            lastPositionSecs = state.positionSecs.coerceAtLeast(0),
         )
+        viewModelScope.launch(persistDispatcher) {
+            repository.saveLibrary(snapshot)
+        }
     }
 
     fun activeTab(state: SpotiflyUiState = _uiState.value): MainTab {
@@ -307,6 +625,36 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
         }
         _resolvedPlayback.value = ResolvedPlayback(videoId = videoId)
         resolveJob = viewModelScope.launch {
+            // 1. Offline downloaded file ALWAYS takes priority (zero internet, zero Wi-Fi lock)
+            if (!forceRefresh) {
+                val offlineFile = OfflineDownloadsStore.localFileFor(appContext, videoId)
+                val cachedFile = offlineFile ?: AudioCache.cachedFileFor(appContext, videoId)
+                if (cachedFile != null) {
+                    val latest = _uiState.value
+                    if (currentTrack(latest)?.videoId != videoId) return@launch
+                    val startAt = pendingResumeSecsByVideo.remove(videoId) ?: latest.positionSecs
+                    val localUri = "file://${cachedFile.absolutePath}"
+                    _resolvedPlayback.value = ResolvedPlayback(
+                        videoId = videoId,
+                        directStreamUrl = localUri,
+                        userAgent = "",
+                        useWatchWebView = false,
+                    )
+                    DirectAudioEngine.load(
+                        context = appContext,
+                        videoId = videoId,
+                        streamUrl = localUri,
+                        userAgent = "",
+                        startPositionSecs = startAt,
+                        shouldPlay = latest.isPlaying,
+                        volume = latest.volume,
+                        fadeIdx = latest.settings.fadeIndex,
+                        normalize = latest.settings.loud,
+                    )
+                    return@launch
+                }
+            }
+
             val res = repository.resolveDirectAudio(videoId, _uiState.value.settings.qualityIndex)
             val currentVid = currentTrack(_uiState.value)?.videoId
             if (res.durationSecs != null && res.durationSecs > 0) {
@@ -381,12 +729,12 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun playTrackByIndex(trackIndex: Int) {
-        var targetVideoId: String? = null
+        var targetTrack: Track? = null
         _uiState.update { state ->
             if (trackIndex !in state.tracks.indices) return@update state
-            val targetTrack = state.tracks[trackIndex]
-            targetVideoId = targetTrack.videoId
-            val sameLyrics = state.lyricsTrackId == targetTrack.id
+            val track = state.tracks[trackIndex]
+            targetTrack = track
+            val sameLyrics = state.lyricsTrackId == track.id
             val next = state.copy(
                 currentTrackIndex = trackIndex,
                 isPlaying = true,
@@ -394,7 +742,7 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
                 playerError = null,
                 requiresYouTubeSignIn = false,
                 positionSecs = 0,
-                actualDurationSecs = targetTrack.secs,
+                actualDurationSecs = track.secs,
                 lyricsTrackId = if (sameLyrics) state.lyricsTrackId else null,
                 currentLyrics = if (sameLyrics) state.currentLyrics else null,
                 isLoadingLyrics = if (sameLyrics) state.isLoadingLyrics else false,
@@ -402,7 +750,10 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
             persist(next)
             next
         }
-        targetVideoId?.let { resolvePlaybackForVideoId(it, forceRefresh = false, resumePositionSecs = 0) }
+        targetTrack?.let {
+            recordTrackStart(it)
+            resolvePlaybackForVideoId(it.videoId, forceRefresh = false, resumePositionSecs = 0)
+        }
     }
 
     fun playTrackById(trackId: String) {
@@ -413,6 +764,7 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
     fun togglePlayPause() {
         var targetVideoId: String? = null
         var pausedDirect = false
+        var startFeedTrack: Track? = null
         _uiState.update { state ->
             if (state.currentTrackIndex !in state.tracks.indices) {
                 if (state.tracks.isNotEmpty()) {
@@ -425,7 +777,13 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
                         requiresYouTubeSignIn = false,
                     )
                 } else {
-                    state.copy(isImportSheetOpen = true)
+                    val fallback = (state.feedQuickPicks + state.feedTrending).firstOrNull()
+                    if (fallback != null) {
+                        startFeedTrack = fallback
+                        state
+                    } else {
+                        state.copy(screen = AppScreen.SEARCH)
+                    }
                 }
             } else {
                 val nowPlaying = !state.isPlaying
@@ -442,6 +800,11 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+        startFeedTrack?.let { first ->
+            val st = _uiState.value
+            playStreamTrack(first, (st.feedQuickPicks + st.feedTrending + st.feedDiscover).distinctBy { it.videoId })
+            return
+        }
         if (pausedDirect) {
             DirectAudioEngine.setPlaying(appContext, false)
             persist(_uiState.value)
@@ -457,7 +820,16 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun nextTrack() {
-        var targetVideoId: String? = null
+        val currentState = _uiState.value
+        val activeTrack = currentTrack(currentState)
+        if (autoQueue.size > 1 && activeTrack != null && !currentState.shuffle) {
+            val qIdx = autoQueue.indexOfFirst { it.videoId == activeTrack.videoId }
+            if (qIdx in 0 until autoQueue.lastIndex) {
+                playStreamTrack(autoQueue[qIdx + 1], autoQueue)
+                return
+            }
+        }
+        var nextTrackObj: Track? = null
         _uiState.update { state ->
             if (state.tracks.isEmpty()) return@update state
             val nextIdx = if (state.shuffle && state.tracks.size > 1) {
@@ -467,7 +839,7 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
                 (state.currentTrackIndex + 1) % state.tracks.size
             }
             val targetTrack = state.tracks[nextIdx]
-            targetVideoId = targetTrack.videoId
+            nextTrackObj = targetTrack
             val sameLyrics = state.lyricsTrackId == targetTrack.id
             val next = state.copy(
                 currentTrackIndex = nextIdx,
@@ -484,11 +856,23 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
             persist(next)
             next
         }
-        targetVideoId?.let { resolvePlaybackForVideoId(it, forceRefresh = false, resumePositionSecs = 0) }
+        nextTrackObj?.let {
+            recordTrackStart(it)
+            resolvePlaybackForVideoId(it.videoId, forceRefresh = false, resumePositionSecs = 0)
+        }
     }
 
     fun previousTrack() {
-        var targetVideoId: String? = null
+        val currentState = _uiState.value
+        val activeTrack = currentTrack(currentState)
+        if (currentState.positionSecs <= 3 && autoQueue.size > 1 && activeTrack != null) {
+            val qIdx = autoQueue.indexOfFirst { it.videoId == activeTrack.videoId }
+            if (qIdx > 0) {
+                playStreamTrack(autoQueue[qIdx - 1], autoQueue)
+                return
+            }
+        }
+        var prevTrackObj: Track? = null
         _uiState.update { state ->
             if (state.tracks.isEmpty()) return@update state
             if (state.positionSecs > 3) {
@@ -498,7 +882,7 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
                 val n = state.tracks.size
                 val prevIdx = (state.currentTrackIndex + n - 1) % n
                 val targetTrack = state.tracks[prevIdx]
-                targetVideoId = targetTrack.videoId
+                prevTrackObj = targetTrack
                 val sameLyrics = state.lyricsTrackId == targetTrack.id
                 val next = state.copy(
                     currentTrackIndex = prevIdx,
@@ -516,7 +900,10 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
                 next
             }
         }
-        targetVideoId?.let { resolvePlaybackForVideoId(it, forceRefresh = false, resumePositionSecs = 0) }
+        prevTrackObj?.let {
+            recordTrackStart(it)
+            resolvePlaybackForVideoId(it.videoId, forceRefresh = false, resumePositionSecs = 0)
+        }
     }
 
     fun seekTo(seconds: Int) {
@@ -558,6 +945,19 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
                 persist(next)
             }
             next
+        }
+        val activeTrack = currentTrack(_uiState.value)
+        if (activeTrack != null && _uiState.value.isPlaying) {
+            if (lastListenTickVideoId == activeTrack.videoId && lastListenTickSecs >= 0) {
+                val deltaSecs = currentSecs - lastListenTickSecs
+                if (deltaSecs in 1..5) {
+                    val flushNow = (nowMs - lastHistoryFlushMs) >= 15_000L
+                    historyStore.addListenDuration(activeTrack.videoId, deltaSecs * 1000L, persistNow = flushNow)
+                    if (flushNow) lastHistoryFlushMs = nowMs
+                }
+            }
+            lastListenTickVideoId = activeTrack.videoId
+            lastListenTickSecs = currentSecs
         }
     }
 
@@ -788,11 +1188,16 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openPlayer() {
-        _uiState.update { state ->
-            if (state.tracks.isEmpty()) {
-                state.copy(isImportSheetOpen = true)
+        val state = _uiState.value
+        if (state.currentTrackIndex in state.tracks.indices) {
+            _uiState.update { it.copy(isPlayerOpen = true) }
+        } else {
+            val fallback = state.tracks.firstOrNull() ?: (state.feedQuickPicks + state.feedTrending).firstOrNull()
+            if (fallback != null) {
+                playStreamTrack(fallback, (state.feedQuickPicks + state.feedTrending + state.feedDiscover).distinctBy { it.videoId })
+                _uiState.update { it.copy(isPlayerOpen = true) }
             } else {
-                state.copy(isPlayerOpen = true)
+                goScreen(AppScreen.SEARCH)
             }
         }
     }
@@ -816,7 +1221,11 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
             )
         }
         lyricsJob = viewModelScope.launch {
-            val lyrics = repository.fetchLyrics(track.title, track.artist, track.videoId)
+            val existing = repository.fetchLyrics(track.title, track.artist, track.videoId)
+            val lyrics = existing ?: runCatching {
+                val synced = LrcLibClient.fetchSyncedLyrics(track.title, track.artist)
+                if (synced.isNotEmpty()) synced.joinToString("\n") { it.text } else null
+            }.getOrNull()
             if (currentTrack()?.id != track.id) return@launch
             _uiState.update {
                 it.copy(
@@ -1074,17 +1483,98 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
             persist(next)
             next
         }
+        historyStore.clear()
+        refreshHomeDial()
     }
 
     // --- Search ---
 
     fun onSearchQueryChange(query: String) {
-        _uiState.update { it.copy(searchQuery = query, searchFilter = SearchFilter.ALL) }
+        val trimmed = query.trim()
+        _uiState.update {
+            it.copy(
+                searchQuery = query,
+                searchFilter = SearchFilter.ALL,
+                searchSuggestions = if (trimmed.isEmpty()) emptyList() else it.searchSuggestions,
+                liveSearchTracks = if (trimmed.isEmpty()) emptyList() else it.liveSearchTracks,
+                liveSearchError = null,
+                isSearchingLive = trimmed.length >= 2,
+            )
+        }
+        suggestionJob?.cancel()
+        liveSearchJob?.cancel()
+        if (trimmed.isEmpty()) return
+        suggestionJob = viewModelScope.launch {
+            delay(160L)
+            val items = YtMusicRepository.searchSuggestions(trimmed)
+                .getOrDefault(emptyList())
+                .map { it.text }
+            if (_uiState.value.searchQuery.trim() == trimmed) {
+                _uiState.update { it.copy(searchSuggestions = items) }
+            }
+        }
+        if (trimmed.length >= 2) {
+            liveSearchJob = viewModelScope.launch {
+                delay(480L)
+                val res = liveCatalog.searchTracks(trimmed, limit = 24)
+                if (_uiState.value.searchQuery.trim() == trimmed) {
+                    _uiState.update {
+                        it.copy(
+                            liveSearchTracks = res.tracks,
+                            isSearchingLive = false,
+                            liveSearchError = res.error,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun runLiveSearchNow(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        suggestionJob?.cancel()
+        liveSearchJob?.cancel()
+        _uiState.update { state ->
+            val updated = (listOf(trimmed) + state.recentSearches.filter { !it.equals(trimmed, ignoreCase = true) }).take(3)
+            val next = state.copy(
+                searchQuery = trimmed,
+                searchFilter = SearchFilter.ALL,
+                recentSearches = updated,
+                isSearchingLive = true,
+                liveSearchError = null,
+            )
+            persist(next)
+            next
+        }
+        liveSearchJob = viewModelScope.launch {
+            val res = liveCatalog.searchTracks(trimmed, limit = 20)
+            if (_uiState.value.searchQuery.trim() == trimmed) {
+                _uiState.update {
+                    it.copy(
+                        liveSearchTracks = res.tracks,
+                        isSearchingLive = false,
+                        liveSearchError = res.error,
+                    )
+                }
+            }
+        }
     }
 
     fun clearSearchQuery() {
+        suggestionJob?.cancel()
+        liveSearchJob?.cancel()
         rememberCurrentSearch()
-        _uiState.update { it.copy(searchQuery = "", searchFilter = SearchFilter.ALL) }
+        _uiState.update {
+            it.copy(
+                searchQuery = "",
+                searchFilter = SearchFilter.ALL,
+                searchSuggestions = emptyList(),
+                liveSearchTracks = emptyList(),
+                isSearchingLive = false,
+                liveSearchError = null,
+            )
+        }
     }
 
     fun rememberCurrentSearch() {
@@ -1102,7 +1592,11 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun useRecentSearch(text: String) {
-        _uiState.update { it.copy(searchQuery = text, searchFilter = SearchFilter.ALL) }
+        runLiveSearchNow(text)
+    }
+
+    fun searchAndImportSuggestion(query: String) {
+        runLiveSearchNow(query)
     }
 
     fun removeRecentSearch(text: String) {
@@ -1220,6 +1714,59 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
             persist(next)
             next
         }
+    }
+
+    // --- Offline Downloads & Audio Cache ---
+
+    fun downloadTrack(track: Track) {
+        if (track.videoId.isBlank()) return
+        ensureTrackInList(track)
+        DownloadService.enqueue(
+            context = appContext,
+            videoId = track.videoId,
+            trackId = track.id,
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            secs = track.secs,
+            thumbnailUrl = track.thumbnailUrl,
+            qualityIndex = _uiState.value.settings.qualityIndex,
+        )
+    }
+
+    fun toggleDownloadTrack(track: Track) {
+        if (OfflineDownloadsStore.isDownloaded(appContext, track.videoId)) {
+            OfflineDownloadsStore.remove(appContext, track.videoId)
+        } else if (track.videoId !in _uiState.value.downloadingProgress) {
+            downloadTrack(track)
+        }
+    }
+
+    fun menuToggleDownload() {
+        val id = _uiState.value.menuTrackId ?: return
+        val track = _uiState.value.tracks.firstOrNull { it.id == id } ?: return
+        _uiState.update { it.copy(menuTrackId = null) }
+        toggleDownloadTrack(track)
+    }
+
+    fun removeOfflineDownload(videoId: String) {
+        OfflineDownloadsStore.remove(appContext, videoId)
+    }
+
+    fun clearAllDownloads() {
+        OfflineDownloadsStore.clearAll(appContext)
+    }
+
+    fun clearAudioCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            AudioCache.clear(appContext)
+            _uiState.update { it.copy(audioCacheBytes = AudioCache.sizeBytes(appContext)) }
+        }
+    }
+
+    fun playOfflineTrack(entry: OfflineTrack, allEntries: List<OfflineTrack>) {
+        val mapped = allEntries.map { it.toTrack() }
+        playStreamTrack(entry.toTrack(), mapped)
     }
 
     // --- Library & Playlists ---
@@ -1419,6 +1966,13 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
         DirectAudioEngine.updateAudioSettings(st.volume, st.settings.fadeIndex, st.settings.loud)
     }
 
+    fun cycleSleepTimer() {
+        val options = SpotiflyPalette.SLEEP_TIMER_OPTIONS
+        val currentIdx = options.indexOf(_uiState.value.sleepTimerMinutes).coerceAtLeast(0)
+        val nextMinutes = options[(currentIdx + 1) % options.size]
+        sleepTimer.setMinutes(nextMinutes)
+    }
+
     fun toggleSetting(key: String) {
         _uiState.update { state ->
             val s = state.settings
@@ -1441,6 +1995,10 @@ class SpotiflyViewModel(application: Application) : AndroidViewModel(application
     fun handleSystemBack(): Boolean {
         val state = _uiState.value
         return when {
+            state.isOnboardingOpen && state.settings.hasCompletedOnboarding -> {
+                _uiState.update { it.copy(isOnboardingOpen = false) }
+                true
+            }
             state.showYouTubeBrowser -> {
                 closeYouTubeBrowser()
                 true

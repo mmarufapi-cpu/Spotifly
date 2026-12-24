@@ -34,10 +34,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -231,8 +231,8 @@ fun FloatingNavigationAndMiniPlayer(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = stringResource(R.string.import_button),
+                            imageVector = Icons.Filled.MusicNote,
+                            contentDescription = stringResource(R.string.action_open_player),
                             tint = SpotiflyOnInk,
                             modifier = Modifier.size(22.dp),
                         )
@@ -299,13 +299,13 @@ fun FloatingNavigationAndMiniPlayer(
                 } else {
                     IconButton(
                         onClick = onTogglePlayPauseOrImport,
-                        modifier = Modifier.testTag("mini_player_import"),
+                        modifier = Modifier.testTag("mini_player_toggle"),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = stringResource(R.string.import_button),
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(R.string.action_play_song),
                             tint = SpotiflyInk,
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                     }
                 }

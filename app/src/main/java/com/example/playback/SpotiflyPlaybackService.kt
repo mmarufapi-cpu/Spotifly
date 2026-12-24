@@ -5,10 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -22,10 +25,26 @@ class SpotiflyPlaybackService : Service() {
 
     private lateinit var mediaSession: MediaSession
     private var wakeLock: PowerManager.WakeLock? = null
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                val snap = SpotiflyPlaybackBridge.currentOrPersisted(this@SpotiflyPlaybackService)
+                if (snap.isPlaying) {
+                    SpotiflyPlaybackBridge.dispatchAction(this@SpotiflyPlaybackService, SpotiflyPlaybackBridge.ACTION_PLAY_PAUSE)
+                }
+            }
+        }
+    }
+    private var noisyRegistered = false
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            registerReceiver(noisyReceiver, filter)
+            noisyRegistered = true
+        }
         mediaSession = MediaSession(this, "SpotiflyMediaSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
@@ -115,6 +134,10 @@ class SpotiflyPlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (noisyRegistered) {
+            runCatching { unregisterReceiver(noisyReceiver) }
+            noisyRegistered = false
+        }
         releaseWakeLock()
         if (::mediaSession.isInitialized) {
             mediaSession.isActive = false

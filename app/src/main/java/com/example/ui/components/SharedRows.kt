@@ -10,7 +10,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Button
@@ -198,12 +202,21 @@ fun EmptyImportState(
             .padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SpotiflyHeroIllustration(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp),
-        )
-        Spacer(modifier = Modifier.height(12.dp))
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(SpotiflySurface),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MusicNote,
+                contentDescription = null,
+                tint = SpotiflyInk,
+                modifier = Modifier.size(32.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = stringResource(R.string.import_empty_title),
             fontSize = 20.sp,
@@ -232,13 +245,13 @@ fun EmptyImportState(
                 .testTag("empty_import_button"),
         ) {
             Icon(
-                imageVector = Icons.Filled.Add,
+                imageVector = Icons.Filled.Search,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = stringResource(R.string.import_button),
+                text = stringResource(R.string.explore_music_button),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -257,13 +270,15 @@ fun LibraryTabStrip(
         AppScreen.ARTISTS to stringResource(R.string.title_artists),
         AppScreen.ALBUMS to stringResource(R.string.title_albums),
         AppScreen.SONGS to stringResource(R.string.title_songs),
+        AppScreen.DOWNLOADS to stringResource(R.string.title_offline),
     )
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(top = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             tabs.forEach { (screen, label) ->
                 val selected = currentScreen == screen
@@ -307,36 +322,39 @@ fun EqualizerOverlay(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val b1 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(450, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "eq1",
-    )
-    val b2 by transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 0.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(350, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "eq2",
-    )
-    val b3 by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(550, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "eq3",
-    )
-
-    val scales = if (isPlaying) listOf(b1, b2, b3) else listOf(0.45f, 0.7f, 0.55f)
+    val scales = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "eq")
+        val b1 by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(480, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "eq1",
+        )
+        val b2 by transition.animateFloat(
+            initialValue = 0.9f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(380, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "eq2",
+        )
+        val b3 by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(580, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "eq3",
+        )
+        listOf(b1, b2, b3)
+    } else {
+        listOf(0.45f, 0.7f, 0.55f)
+    }
 
     Box(
         modifier = modifier
@@ -526,9 +544,12 @@ fun PlayShuffleRow(
 fun TrackMoreMenuSheet(
     track: Track,
     isLiked: Boolean,
+    isDownloaded: Boolean = false,
+    downloadProgress: Int? = null,
     onDismiss: () -> Unit,
     onPlayNow: () -> Unit,
     onToggleLike: () -> Unit,
+    onToggleDownload: () -> Unit = {},
     onAddToFavoritesPlaylist: () -> Unit,
     onGoToAlbums: () -> Unit,
     onRemoveTrack: () -> Unit,
@@ -560,8 +581,14 @@ fun TrackMoreMenuSheet(
                 )
             }
             HorizontalDivider(thickness = 1.dp, color = SpotiflyDivider)
+            val downloadLabel = when {
+                downloadProgress != null -> "Downloading… $downloadProgress%"
+                isDownloaded -> "Remove offline download"
+                else -> "Download for offline"
+            }
             val actions = listOf(
                 stringResource(R.string.menu_play_now) to onPlayNow,
+                downloadLabel to onToggleDownload,
                 (if (isLiked) stringResource(R.string.menu_remove_liked) else stringResource(R.string.menu_add_liked)) to onToggleLike,
                 stringResource(R.string.menu_add_playlist) to onAddToFavoritesPlaylist,
                 stringResource(R.string.menu_go_albums) to onGoToAlbums,

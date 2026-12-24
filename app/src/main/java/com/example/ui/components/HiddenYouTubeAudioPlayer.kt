@@ -544,7 +544,7 @@ private fun WatchPageWebViewPlayer(
             }
           };
 
-          window.__spotiflyTimer = setInterval(syncVideo, 550);
+          window.__spotiflyTimer = setInterval(syncVideo, 1200);
           syncVideo();
         })();
     """.trimIndent()
@@ -564,6 +564,11 @@ private fun WatchPageWebViewPlayer(
     // Sync play / pause and volume
     LaunchedEffect(targetKey, isPlaying, volume) {
         val wv = webViewRef ?: return@LaunchedEffect
+        if (isPlaying) {
+            runCatching { wv.onResume() }
+        } else {
+            runCatching { wv.onPause() }
+        }
         wv.evaluateJavascript(buildControllerScript(isPlaying, volume), null)
     }
 

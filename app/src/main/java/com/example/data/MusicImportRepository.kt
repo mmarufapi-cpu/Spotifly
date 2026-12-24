@@ -144,6 +144,18 @@ class MusicImportRepository(context: Context) {
                 val style = PlayerStyle.entries.firstOrNull {
                     it.name == sObj.optString("playerStyle", PlayerStyle.CLASSIC.name)
                 } ?: PlayerStyle.CLASSIC
+                val dialSource = com.example.model.HomeDialSource.entries.firstOrNull {
+                    it.name == sObj.optString("homeDialSource", com.example.model.HomeDialSource.YOUTUBE.name)
+                } ?: com.example.model.HomeDialSource.YOUTUBE
+                fun readStringList(key: String): List<String> {
+                    val arr = sObj.optJSONArray(key) ?: return emptyList()
+                    return buildList {
+                        for (i in 0 until arr.length()) {
+                            val v = arr.optString(i).trim()
+                            if (v.isNotEmpty()) add(v)
+                        }
+                    }
+                }
                 SettingsState(
                     defaultImportSource = src,
                     playerStyle = style,
@@ -159,6 +171,13 @@ class MusicImportRepository(context: Context) {
                     userName = sObj.optString("userName", ""),
                     avatarIndex = sObj.optInt("avatarIndex", -1),
                     customAvatarUri = sObj.optString("customAvatarUri", ""),
+                    hasCompletedOnboarding = sObj.optBoolean("hasCompletedOnboarding", false),
+                    preferredLanguages = readStringList("preferredLanguages"),
+                    preferredGenres = readStringList("preferredGenres"),
+                    dislikedGenres = readStringList("dislikedGenres"),
+                    preferredArtists = readStringList("preferredArtists"),
+                    preferredMoods = readStringList("preferredMoods"),
+                    homeDialSource = dialSource,
                 )
             } else SettingsState()
 
@@ -221,6 +240,13 @@ class MusicImportRepository(context: Context) {
                     put("userName", library.settings.userName)
                     put("avatarIndex", library.settings.avatarIndex)
                     put("customAvatarUri", library.settings.customAvatarUri)
+                    put("hasCompletedOnboarding", library.settings.hasCompletedOnboarding)
+                    put("preferredLanguages", JSONArray(library.settings.preferredLanguages))
+                    put("preferredGenres", JSONArray(library.settings.preferredGenres))
+                    put("dislikedGenres", JSONArray(library.settings.dislikedGenres))
+                    put("preferredArtists", JSONArray(library.settings.preferredArtists))
+                    put("preferredMoods", JSONArray(library.settings.preferredMoods))
+                    put("homeDialSource", library.settings.homeDialSource.name)
                 }
             )
             root.put("lastTrackId", library.lastTrackId)
@@ -1738,6 +1764,52 @@ class MusicImportRepository(context: Context) {
                 if (resp.isSuccessful) resp.body?.string() else null
             }
         }.getOrNull()
+    }
+
+    suspend fun fetchSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        val cleaned = query.trim()
+        if (cleaned.length < 1) return@withContext emptyList()
+        com.example.data.repository.YtMusicRepository.searchSuggestions(cleaned)
+            .getOrDefault(emptyList())
+            .map { it.text }
+    }
+
+    private fun collectSuggestions(node: Any?, out: MutableSet<String>) {
+        if (out.size >= 8 || node == null) return
+        when (node) {
+            is JSONObject -> {
+                val renderer = node.optJSONObject("searchSuggestionRenderer")
+                    ?: node.optJSONObject("historySuggestionRenderer")
+                if (renderer != null) {
+                    val runs = renderer.optJSONObject("suggestion")?.optJSONArray("runs")
+                    if (runs != null) {
+                        val sb = StringBuilder()
+                        for (i in 0 until runs.length()) {
+                            sb.append(runs.optJSONObject(i)?.optString("text", "").orEmpty())
+                        }
+                        val text = sb.toString().trim()
+                        if (text.isNotEmpty()) out.add(text)
+                    } else {
+                        val q = renderer.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("searchEndpoint")
+                            ?.optString("query", "")
+                            ?.trim()
+                        if (!q.isNullOrEmpty()) out.add(q)
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < 8) {
+                    collectSuggestions(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= 8) break
+                    collectSuggestions(node.opt(i), out)
+                }
+            }
+        }
     }
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
